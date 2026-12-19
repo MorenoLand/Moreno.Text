@@ -1221,6 +1221,11 @@ void Application::insertText(const std::string& text) {
     while (wStart > 0 && (isalnum(textBuffer[wStart-1]) || textBuffer[wStart-1] == '_')) --wStart;
     acPrefix_ = textBuffer.substr(wStart, newPos - wStart);
     acPrefixStart_ = wStart;
+    {   // the prefix is only the word run ending at the caret, so "names." leaves an empty prefix after the dot
+        size_t s = newPos;
+        while (s > wStart && (isalnum(static_cast<unsigned char>(textBuffer[s-1])) || textBuffer[s-1] == '_')) --s;
+        if (s != wStart) { acPrefix_ = textBuffer.substr(s, newPos - s); acPrefixStart_ = s; }
+    }
     if (acDelayMs_ > 0) { acActive_ = false; acDueAt_ = SDL_GetTicks() + (Uint32)acDelayMs_; acPending_ = true; }
     else updateAutocomplete();
 }
@@ -3657,7 +3662,10 @@ void Application::updateGotoResults() {
 
 void Application::updateAutocomplete() {
     acItems_.clear(); acInsert_.clear(); acActive_ = false;
-    if (!autoCompleteOn_ || acPrefix_.size() < 2) return;
+    if (!autoCompleteOn_) return;
+    // Right after a '.', plugins (language servers) are asked for members even before a prefix is typed.
+    acMember_ = acPrefixStart_ > 0 && acPrefixStart_ <= textBuffer.size() && textBuffer[acPrefixStart_ - 1] == '.';
+    if (acPrefix_.size() < 2) { if (acMember_) requestPluginCompletions(); return; }
     std::unordered_map<std::string, size_t> nearest;   // word -> distance of its closest occurrence to the caret
     size_t caret = std::min(selections_[0].cursor, textBuffer.size());
     size_t from = caret > 400000 ? caret - 400000 : 0, to = std::min(textBuffer.size(), caret + 400000);   // keeps typing quick in huge files
@@ -5859,10 +5867,22 @@ void Application::pollPluginBridge() {
         if (!f) return;
         nlohmann::json j; f >> j;
         std::string type = j.value("type", "");
+        // One-shot requests are deleted once handled so a chatty plugin does not fill the bridge folder.
+        if (type == "status_message" || type == "completions" || type == "view_phantoms" || type == "view_popup" ||
+            type == "view_regions" || type == "open_file" || type == "view_goto") {
+            f.close();
+            std::error_code rmError;
+            fs::remove(chosen, rmError);
+        }
         if (type == "status_message") {
             pluginStatusText_ = j.value("text", "");
             pluginStatusUntil_ = SDL_GetTicks() + 5000;
             handledPluginRequests_.insert(chosen.string());
+            return;
+        }
+        if (type == "open_file" || type == "view_goto") {   // a plugin opens a real file and/or moves the caret (go to definition)
+            handledPluginRequests_.insert(chosen.string());
+            applyPluginGoto(j, type == "open_file");
             return;
         }
         if (type == "dialog" || type == "file_dialog" || type == "clipboard_get" || type == "clipboard_set") {
@@ -6158,7 +6178,8 @@ void Application::update() {
     pollExternalChanges();
     trackSelectionHistory();
     pollConsoleLog();
-    pollPluginBridge();
+    for (int i = 0; i < 24; ++i) pollPluginBridge();   // a burst of plugin requests is drained within the frame
+    pollCompletionDoc();
     pollPluginEvents();
     if (autoScrollActive_) {
         uint32_t now = SDL_GetTicks();

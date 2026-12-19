@@ -214,7 +214,9 @@ class SymbolLocation:
 
 
 class Buffer:
-    def __init__(self, view): self._view = view
+    def __init__(self, view): self._view = view; self.buffer_id = int(view.id)
+    def __eq__(self, other): return isinstance(other, Buffer) and other.buffer_id == self.buffer_id
+    def __hash__(self): return hash(self.buffer_id)
     def id(self): return int(self._view.id)
     def file_name(self): return self._view.file_name()
     def views(self): return [self._view]
@@ -352,6 +354,8 @@ def _view_methods(m):
     def extract_tokens_with_scopes(self, region): return [(region, scope_name(self, region.begin()))]
     def scope_name(self, pt):
         syntax = self._settings.get('syntax') or ''
+        found = m.syntax_from_path(syntax) if syntax and hasattr(m, 'syntax_from_path') else None
+        if found is not None and found.scope: return found.scope + ' '
         base = os.path.splitext(os.path.basename(str(syntax)))[0].lower()
         return ('source.' + base if base and base != 'plain text' else 'text.plain') + ' '
     def extract_scope(self, pt):
@@ -363,7 +367,7 @@ def _view_methods(m):
     def score_selector(self, pt, selector): return m.score_selector(scope_name(self, pt), selector)
     def find_by_selector(self, selector): return []
     def style(self): return {}
-    def style_for_scope(self, scope): return {}
+    def style_for_scope(self, scope): return {'foreground': '#d4d4d4', 'background': '#1e1e1e', 'bold': False, 'italic': False, 'underline': False, 'glow': False, 'source_line': 0, 'source_column': 0, 'source_file': ''}
 
     def _indent_of(self, row):
         text = _lines(self)[row] if row < len(_lines(self)) else ''
@@ -615,7 +619,7 @@ def _install_settings(m):
     def fire(self):
         for tag, cb in list(self.__dict__.get('_listeners', {}).items()):
             try: cb()
-            except Exception as e: print('[settings-listener-error]', tag, e)
+            except Exception as e: (print('[settings-listener-error]', tag, e), __import__('traceback').print_exc())
 
     def set_(self, key, value):
         changed = self.data.get(key, object()) != value
@@ -663,7 +667,20 @@ def _install_completions(m):
     def command_completion(cls, trigger, command, args=None, annotation='', kind=(0, '', ''), details=''):
         return cls(trigger, annotation, m.format_command(command, args), m.CompletionFormat.COMMAND, kind, details)
 
-    def set_completions(self, completions, flags=0): self.completions = completions; self.flags = flags
+    _list_lock = threading.Lock()
+    def list_init(self, completions=None, flags=0): self.completions = completions; self.flags = flags; self._on_set = None
+    def set_completions(self, completions, flags=0):
+        with _list_lock:
+            self.completions = completions; self.flags = flags; cb = self.__dict__.get('_on_set')
+        if cb: cb(completions, flags)
+    # Calls cb once the list has its completions; straight away when it already does.
+    def subscribe(self, cb):
+        with _list_lock:
+            ready = self.completions is not None
+            if not ready: self._on_set = cb
+        if ready: cb(self.completions, self.flags)
+    CompletionList.__init__ = list_init
+    CompletionList._subscribe = subscribe
     CompletionItem.__init__ = item_init
     CompletionItem.snippet_completion = snippet_completion
     CompletionItem.command_completion = command_completion
@@ -678,7 +695,10 @@ def _install_functions(m):
 
     def _scan_syntaxes():
         if syntaxes_cache: return syntaxes_cache
-        for root in m._package_roots():
+        roots = list(m._package_roots())
+        exe = os.environ.get('MORENO_EXE_PATH', '')
+        if exe: roots.append(os.path.join(os.path.dirname(exe), 'Syntaxes'))
+        for root in roots:
             if not os.path.isdir(root): continue
             for base, _, files in os.walk(root):
                 for f in files:
@@ -943,7 +963,17 @@ def _install_window(m):
         for f in data.get('folders', []):
             p = f.get('path', '') if isinstance(f, dict) else str(f)
             if p: out.append(os.path.abspath(p))
-        return out or list(state(self)['folders'])
+        out = out or list(self.__dict__.get('_editor_folders') or state(self)['folders'])
+        if out: return out
+        # No folder open: fall back to the nearest project root above the active file so tools still get a workspace.
+        v = getattr(self, '_active_view', None); name = v.file_name() if v is not None else None
+        d = os.path.dirname(name) if name else ''
+        while d and d != os.path.dirname(d):
+            try:
+                if any(n == '.git' or n.endswith(('.sln', '.slnx', '.csproj')) for n in os.listdir(d)): return [d]
+            except OSError: break
+            d = os.path.dirname(d)
+        return []
     def project_file_name(self): return None
     def workspace_file_name(self): return None
     def project_data(self): return state(self)['project']
@@ -978,7 +1008,30 @@ def _install_window(m):
         setattr(W, 'id' if fn is id_ else fn.__name__, fn)
 
     original_open = W.open_file
+    def _editor_request(body):
+        bridge = os.environ.get('MORENO_BRIDGE_DIR', '')
+        if not bridge: return
+        rid = str(uuid.uuid4()); tmp = os.path.join(bridge, rid + '.tmp')
+        with open(tmp, 'w', encoding='utf-8') as fp: json.dump(body, fp)
+        os.replace(tmp, os.path.join(bridge, rid + '.request.json'))
+    def _open_mirror(window, path):
+        make = getattr(m, '_make_mirror_view', None)
+        return make(window, path) if make else None
     def open_file(self, path, flags=0, group=-1):
+        path = str(path); row = col = 0
+        if int(flags) & 1:   # ENCODED_POSITION: path:row[:col]
+            hit = re.match(r'^(.*?):(\d+)(?::(\d+))?$', path)
+            if hit: path = hit.group(1); row = int(hit.group(2)); col = int(hit.group(3) or 1)
+        if os.path.isfile(path):   # a real file: the editor opens it; a mirror view stands in until its events arrive
+            path = os.path.abspath(path)
+            existing = find_open_file(self, path)
+            if existing is None:
+                existing = _open_mirror(self, path)
+            _editor_request({'type': 'open_file', 'path': path, 'row': row, 'col': col})
+            if existing is not None:
+                if row > 0: pt = existing.text_point(row - 1, max(0, col - 1)); existing._sel.clear(); existing._sel.add(m.Region(pt, pt))
+                self._active_view = existing
+                return existing
         existing = find_open_file(self, path)
         if existing is not None and not (int(flags) & m.NewFileFlags.FORCE_CLONE):
             self.focus_view(existing); return existing
@@ -1176,7 +1229,7 @@ def install_plugin(p):
         for cls in _all_subclasses(EventListener):
             if cls not in _instances:
                 try: _instances[cls] = cls()
-                except Exception as e: print('[listener-init-error]', cls.__name__, e); continue
+                except Exception as e: (print('[listener-init-error]', cls.__name__, e), __import__('traceback').print_exc()); continue
             out.append(_instances[cls])
         return out
 
@@ -1190,7 +1243,7 @@ def install_plugin(p):
             cb = getattr(inst, name, None)
             if cb is None: continue
             try: cb(*args)
-            except Exception as e: print('[%s-error]' % name, e)
+            except Exception as e: (print('[%s-error]' % name, e), __import__('traceback').print_exc())
 
     def _first(name, *args):
         for inst in _listener_instances():
@@ -1199,7 +1252,7 @@ def install_plugin(p):
             try:
                 result = cb(*args)
                 if result is not None: return result
-            except Exception as e: print('[%s-error]' % name, e)
+            except Exception as e: (print('[%s-error]' % name, e), __import__('traceback').print_exc())
         return None
 
     def _view_hook(name):
@@ -1230,19 +1283,25 @@ def install_plugin(p):
         v = _view(view_id)
         return _first('on_query_context', v, key, operator, operand, match_all) if v is not None else None
 
-    def on_query_completions(view_id, prefix, locations):
+    def _query_completions(view_id, prefix, locations):
         v = _view(view_id)
-        if v is None: return None
-        flags = 0; items = []
-        for inst in _listener_instances():
-            cb = getattr(inst, 'on_query_completions', None)
+        if v is None: return [], 0, []
+        flags = 0; items = []; pending = []
+        calls = [(getattr(inst, 'on_query_completions', None), (v, prefix, locations)) for inst in _listener_instances()]
+        calls += [(getattr(l, 'on_query_completions', None), (prefix, locations)) for l in ns['view_event_listeners'].get(int(view_id), [])]
+        for cb, args in calls:
             if cb is None: continue
-            try: result = cb(v, prefix, locations)
-            except Exception as e: print('[on_query_completions-error]', e); continue
+            try: result = cb(*args)
+            except Exception as e: (print('[on_query_completions-error]', e), __import__('traceback').print_exc()); continue
             if result is None: continue
             if isinstance(result, tuple) and len(result) == 2 and isinstance(result[1], int): items.extend(result[0]); flags |= result[1]
-            elif hasattr(result, 'completions'): items.extend(result.completions); flags |= int(result.flags)
+            elif hasattr(result, 'set_completions') and getattr(result, 'completions', None) is None: pending.append(result)
+            elif hasattr(result, 'completions'): items.extend(result.completions or []); flags |= int(result.flags)
             else: items.extend(result)
+        return items, flags, pending
+
+    def on_query_completions(view_id, prefix, locations):
+        items, flags, pending = _query_completions(view_id, prefix, locations)
         return (items, flags)
 
     def on_hover(view_id, point, hover_zone):
@@ -1303,7 +1362,9 @@ def install_plugin(p):
         for cls in classes:
             try:
                 if cls.is_applicable(view.settings()): out.append(cls(view))
-            except Exception as e: print('[view-listener-error]', cls.__name__, e)
+            except Exception as e:
+                import traceback
+                print('[view-listener-error]', cls.__name__, repr(e)); traceback.print_exc()
         return out
     def check_view_event_listeners(view):
         found = create_view_event_listeners(_all_subclasses(ViewEventListener), view)
@@ -1327,7 +1388,7 @@ def install_plugin(p):
             cb = getattr(l, name, None)
             if cb:
                 try: cb(*args)
-                except Exception as e: print('[%s-error]' % name, e)
+                except Exception as e: (print('[%s-error]' % name, e), __import__('traceback').print_exc())
     def run_window_callbacks(name, window_id, *args): _call(name, _window(window_id), *args)
     def synthesize_on_activated_async(): return None
     def notify_application_commands(): return None
@@ -1401,6 +1462,10 @@ def install_plugin(p):
             api.View.erase_phantom_by_id(self, pid)
             self._send_phantoms()
 
+        def show_at_center(self, location, animate=True):
+            point = location.begin() if hasattr(location, 'begin') else int(location)
+            self._publish('view_goto', {'point': point})
+
         def show_popup(self, content, flags=0, location=-1, max_width=320, max_height=240, on_navigate=None, on_hide=None):
             api.View.show_popup(self, content, flags, location, max_width, max_height, on_navigate, on_hide)
             point = int(location) if location is not None and int(location) >= 0 else (self._sel[0].b if len(self._sel) else 0)
@@ -1439,6 +1504,69 @@ def install_plugin(p):
 
     _mirror_views = {}
 
+    # A mirror for a file the editor is about to open, preloaded from disk so plugins can place the caret at once.
+    def _make_mirror_view(window, path):
+        view = _mirror_views.get(path)
+        if view is not None and view.is_valid(): return view
+        view = _MirrorView(window)
+        _mirror_views[path] = view; window._views.append(view)
+        view._key = path; view._settings.set('file_name', path); view.title = os.path.basename(path)
+        try:
+            with open(path, 'r', encoding='utf-8', errors='replace') as fp: view.text = fp.read()
+        except OSError: pass
+        view._synced = view.text
+        syn = api.find_syntax_for_file(path)
+        if syn is not None: view._settings.set('syntax', syn.path)
+        _attach_text_listeners(view)
+        check_view_event_listeners(view)
+        return view
+    api._make_mirror_view = _make_mirror_view
+
+    def _attach_text_listeners(view):
+        buf = view.buffer(); found = []
+        for cls in _all_subclasses(TextChangeListener):
+            try:
+                if not cls.is_applicable(buf): continue
+                inst = cls(); inst.attach(buf); found.append(inst)
+            except Exception as e: (print('[text-listener-error]', cls.__name__, repr(e)), __import__('traceback').print_exc())
+        view.__dict__['_text_listeners'] = found
+
+    def _historic(text, pt):
+        start = text.rfind('\n', 0, pt) + 1; ln = text[start:pt]
+        return api.HistoricPosition(pt, text.count('\n', 0, pt), pt - start, len(ln.encode('utf-16-le')) // 2, len(ln.encode('utf-8')))
+
+    # The editor sends whole buffers, so one change is derived from the common prefix and suffix of old and new text.
+    def _fire_text_changed(view, old, new):
+        limit = min(len(old), len(new)); p = 0
+        while p < limit and old[p] == new[p]: p += 1
+        e = 0
+        while e < limit - p and old[len(old) - 1 - e] == new[len(new) - 1 - e]: e += 1
+        removed = old[p:len(old) - e]; added = new[p:len(new) - e]
+        change = api.TextChange(_historic(old, p), _historic(old, len(old) - e), len(removed.encode('utf-16-le')) // 2, len(removed.encode('utf-8')), added)
+        view.__dict__['_changes'] = view.__dict__.get('_changes', 0) + 1
+        for inst in view.__dict__.get('_text_listeners', []):
+            for name in ('on_text_changed', 'on_text_changed_async'):
+                cb = getattr(inst, name, None)
+                if cb is None: continue
+                try: cb([change])
+                except Exception as ex: (print('[%s-error]' % name, repr(ex)), __import__('traceback').print_exc())
+
+    # Runs a "subl:command {json args}" link against the view (text commands) or its window.
+    def _run_command_url(view, href):
+        if not href.startswith('subl:'): return
+        from urllib.parse import unquote
+        name, _, raw = href[5:].partition(' ')
+        try: args = json.loads(unquote(raw)) if raw.strip() else {}
+        except ValueError: args = {}
+        # Links may go through a window command that only forwards a text command to a view by id: unwrap it.
+        if isinstance(args, dict) and 'view_id' in args and isinstance(args.get('command'), str):
+            name, args = args['command'], args.get('args') or {}
+        try:
+            cls = api._find_command_class(name) if hasattr(api, '_find_command_class') else None
+            if cls is not None and issubclass(cls, WindowCommand): api.active_window().run_command(name, args)
+            else: view.run_command(name, args)
+        except Exception as e: (print('[command-link-error]', name, repr(e)), __import__('traceback').print_exc())
+
     def _fire(event, view):
         for name in (event, event + '_async'):
             _call(name, view)
@@ -1467,24 +1595,41 @@ def install_plugin(p):
             window._views.append(view)
         path = str(data.get('path', ''))
         if path: view._settings.set('file_name', path)
+        if path and not view._settings.get('syntax'):
+            syn = api.find_syntax_for_file(path)
+            if syn is not None: view._settings.set('syntax', syn.path)
         view.title = str(data.get('name', 'untitled'))
         view._key = key
-        if 'content' in data: view.text = str(data['content']); view._synced = view.text
+        if isinstance(data.get('folders'), list): window.__dict__['_editor_folders'] = [str(f) for f in data['folders'] if f]
+        if event == 'on_activated' or getattr(window, '_active_view', None) is None: window._active_view = view
+        if created: _attach_text_listeners(view)
+        if 'content' in data:
+            old = view.text; new = str(data['content'])
+            view.text = new; view._synced = new
+            if not created and old != new: _fire_text_changed(view, old, new)
         elif view._synced is None: view._synced = view.text
         view._dirty = bool(data.get('dirty', False))
         view._sel.clear()
         for a, b in data.get('sel') or [[0, 0]]: view._sel.add(api.Region(int(a), int(b)))
         if created: check_view_event_listeners(view)
         if event == 'on_activated': window._active_view = view
+        if event == 'completion_doc':
+            view.__dict__['_popup'] = None
+            _run_command_url(view, str(data.get('href', '')))
+            return
         if event == 'popup_navigate':
             nav = (view.__dict__.get('_popup') or {}).get('on_navigate')
+            if str(data.get('href', '')).startswith('subl:'):   # command links run the command, as in Sublime
+                _run_command_url(view, str(data.get('href', ''))); return
             if nav:
                 try: nav(str(data.get('href', '')))
-                except Exception as e: print('[on_navigate-error]', e)
+                except Exception as e: (print('[on_navigate-error]', e), __import__('traceback').print_exc())
             return
         if event == 'on_hover':
+            view.__dict__['_popup'] = None
             for name in ('on_hover', 'on_hover_async'):
                 _call(name, view, int(data.get('point', 0)), int(data.get('zone', 1)))
+                run_view_callbacks(name, view.id, int(data.get('point', 0)), int(data.get('zone', 1)))
             return
         _fire(event, view)
 
@@ -1494,31 +1639,46 @@ def install_plugin(p):
         key = str(data.get('key', ''))
         view = _mirror_views.get(key)
         if view is None or not view.is_valid(): return
-        if 'content' in data: view.text = str(data['content']); view._synced = view.text
+        if 'content' in data:
+            old = view.text; new = str(data['content'])
+            view.text = new; view._synced = new
+            if old != new: _fire_text_changed(view, old, new)
         point = int(data.get('point', 0))
         view._sel.clear(); view._sel.add(api.Region(point, point))
         prefix = str(data.get('prefix', ''))
-        result = on_query_completions(view.id, prefix, [point])
-        items = []
-        inhibit = False
-        if result:
-            entries, flags = result
-            inhibit = bool(int(flags) & 8)
-            for it in entries:
+        items, flags, pending = _query_completions(view.id, prefix, [point])
+        state = {'items': list(items), 'flags': int(flags), 'left': len(pending)}
+        lock = threading.Lock()
+        def publish():
+            out = []
+            for it in state['items']:
                 if isinstance(it, str): trigger, contents = it, it
                 elif isinstance(it, (tuple, list)): trigger = str(it[0]); contents = str(it[1]) if len(it) > 1 else trigger
                 else:
                     trigger = str(getattr(it, 'trigger', '')); contents = getattr(it, 'completion', '') or trigger
-                    contents = str(contents)
-                label, _, hint = trigger.partition('	')
-                items.append([label, contents, hint])
-        bridge = os.environ.get('MORENO_BRIDGE_DIR', '')
-        if not bridge: return
-        rid = str(uuid.uuid4())
-        tmp = os.path.join(bridge, rid + '.tmp')
-        with open(tmp, 'w', encoding='utf-8') as fp:
-            json.dump({'type': 'completions', 'key': key, 'prefix': prefix, 'items': items[:100], 'inhibit': inhibit}, fp)
-        os.replace(tmp, os.path.join(bridge, rid + '.request.json'))
+                    # Command completions (what language servers send) carry a command, not text: insert the label.
+                    if not isinstance(contents, str) or getattr(it, 'completion_format', 0) == 2: contents = trigger
+                label, _, hint = trigger.partition('\t')
+                if not hint: hint = str(getattr(it, 'annotation', '') or '')
+                # A command link in the item's details (Sublime shows it under the list) is how its documentation is fetched.
+                link = re.search(r'''href=(["'])(subl:.*?)\1''', str(getattr(it, 'details', '') or ''))
+                out.append([label, contents, hint, html.unescape(link.group(2)) if link else ''])
+            low = prefix.lower()
+            out.sort(key=lambda e: (not e[0].lower().startswith(low), e[0].lower()))
+            bridge = os.environ.get('MORENO_BRIDGE_DIR', '')
+            if not bridge: return
+            rid = str(uuid.uuid4())
+            tmp = os.path.join(bridge, rid + '.tmp')
+            with open(tmp, 'w', encoding='utf-8') as fp:
+                json.dump({'type': 'completions', 'key': key, 'prefix': prefix, 'items': out[:100], 'inhibit': bool(state['flags'] & 8)}, fp)
+            os.replace(tmp, os.path.join(bridge, rid + '.request.json'))
+        def resolved(completions, flags):
+            with lock:
+                state['items'].extend(completions or []); state['flags'] |= int(flags or 0); state['left'] -= 1
+                done = state['left'] == 0
+            if done: publish()
+        if not pending: publish()
+        for lst in pending: lst._subscribe(resolved)
 
     ns['handle_completion_query'] = handle_completion_query
 
@@ -1527,7 +1687,7 @@ def install_plugin(p):
         result = False
         if view is not None and view.is_valid():
             try: result = bool(on_query_context(view.id, str(data.get('context', '')), str(data.get('operator', 'equal')), data.get('operand'), bool(data.get('match_all', False))))
-            except Exception as e: print('[on_query_context-error]', e)
+            except Exception as e: (print('[on_query_context-error]', e), __import__('traceback').print_exc())
         response = data.get('response')
         if response:
             tmp = response + '.tmp'

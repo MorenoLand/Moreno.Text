@@ -313,6 +313,7 @@ void Titlebar::getMenuPanelRects(FontAtlas& font, int windowW, int windowH, SDL_
     float itemH = 24.f;
     float ddW = maxW, ddH = 2.f + static_cast<float>(menuItems_.size()) * itemH;
     mainRect = {0, 0, static_cast<int>(ddW + 1.f), static_cast<int>(ddH + 1.f)};
+    if (barMode_) { ddW = -2.f; mainRect = {static_cast<int>(barAnchorX_), 0, 0, 0}; }
     hasSubmenu = submenuOpen_ >= 0 && submenuOpen_ < static_cast<int>(submenus_.size());
     submenuRect = {0, 0, 0, 0};
     if (!hasSubmenu) return;
@@ -324,6 +325,7 @@ void Titlebar::getMenuPanelRects(FontAtlas& font, int windowW, int windowH, SDL_
         if (w + 48.f > sw) sw = w + 48.f;
     }
     float sx = ddW + 2.f, sy = 2.f + submenuOpen_ * itemH;
+    if (barMode_) { sx = barAnchorX_; sy = 0.f; }
     float maxH = windowH * 0.8f, sh = 2.f + sm.size() * itemH;
     if (sy + sh > windowH - 8.f) sy = windowH - sh - 8.f;
     if (sh > maxH) sh = maxH;
@@ -354,6 +356,10 @@ void Titlebar::drawMenuPopup(FontAtlas& font, float ox, float oy) {
     int visibleCount = (int)menuItems_.size();
     float arrowH = 0.f;
     float ddW = maxW, ddH = 2.f + visibleCount * itemH + arrowH * 2.f;
+    if (barMode_) {   // no vertical list: a zero-size anchor placed so the dropdown lands right under its bar label
+        ddW = -2.f; ddH = 0.f; visibleCount = 0;
+        ddX = barAnchorX_ - ox; ddY = height_ - oy - 2.f - static_cast<float>(std::max(0, submenuOpen_)) * itemH;
+    }
     lastMenuX_ = ddX + ox; lastMenuY_ = ddY + oy; lastMenuW_ = ddW; lastMenuH_ = ddH;
     lastHasSubmenu_ = false; lastSubmenuW_ = 0.f; lastSubmenuH_ = 0.f;
     lastHasRecent_ = false; lastRecentW_ = 0.f; lastRecentH_ = 0.f;
@@ -361,13 +367,15 @@ void Titlebar::drawMenuPopup(FontAtlas& font, float ox, float oy) {
     auto ar = [&](float x0,float y0,float x1,float y1,float r,float g,float b,float a) {
         v.insert(v.end(),{x0,y0,0,0,r,g,b,a, x0,y1,0,0,r,g,b,a, x1,y1,0,0,r,g,b,a, x0,y0,0,0,r,g,b,a, x1,y1,0,0,r,g,b,a, x1,y0,0,0,r,g,b,a});
     };
+    if (!barMode_) {
     ar(ddX, ddY, ddX + ddW, ddY + ddH, UIC(0.17f, 0.17f, 0.20f), 0.98f);
     ar(ddX, ddY, ddX + ddW, ddY + 1, UIC(0.30f, 0.30f, 0.35f), 1.f);
-    if (menuHovered_ >= menuScroll_ && menuHovered_ < menuScroll_ + visibleCount && !menuItems_[menuHovered_].separator)
+    }
+    if (!barMode_ && menuHovered_ >= menuScroll_ && menuHovered_ < menuScroll_ + visibleCount && !menuItems_[menuHovered_].separator)
         ar(ddX + 2, ddY + arrowH + 2 + (menuHovered_ - menuScroll_) * itemH, ddX + ddW - 2, ddY + arrowH + 2 + (menuHovered_ - menuScroll_ + 1) * itemH, UIC(0.25f, 0.30f, 0.45f), 1.f);
     flushSolid(v);
     glEnable(GL_SCISSOR_TEST);
-    GLRenderer::scissor((int)ddX, wh - (int)(ddY + ddH + 4), (int)ddW, (int)(ddH + 4));
+    GLRenderer::scissor((int)ddX, wh - (int)(ddY + ddH + 4), (int)std::max(0.f, ddW), (int)(ddH + 4));
     for (int i = menuScroll_; i < menuScroll_ + visibleCount && i < (int)menuItems_.size(); ++i) {
         auto& item = menuItems_[i];
         float rowY = ddY + arrowH + 2 + (i - menuScroll_) * itemH;
@@ -517,7 +525,37 @@ void Titlebar::drawForeground(FontAtlas& font) {
         glBindTexture(GL_TEXTURE_2D, iconTex_); glDrawArrays(GL_TRIANGLES, 0, 6); glBindVertexArray(0);
         GLRenderer::setDrawMode(0);
     }
-    float titleLeft = buttons_[0].x + buttons_[0].w + 8.f, titleRight = buttons_[1].x - 8.f;
+    // Menu bar: one label per top-level menu, right after the logo button.
+    buildX_ = buttons_[1].x - buildW_ - 6.f;
+    barX_.assign(menuItems_.size(), 0.f); barW_.assign(menuItems_.size(), 0.f);
+    {
+        float bx = buttons_[0].x + buttons_[0].w + 2.f;
+        std::vector<float> barRects;
+        auto br = [&](float x0,float y0,float x1,float y1,float cr,float cg,float cb,float ca) {
+            barRects.insert(barRects.end(),{x0,y0,0,0,cr,cg,cb,ca, x0,y1,0,0,cr,cg,cb,ca, x1,y1,0,0,cr,cg,cb,ca, x0,y0,0,0,cr,cg,cb,ca, x1,y1,0,0,cr,cg,cb,ca, x1,y0,0,0,cr,cg,cb,ca});
+        };
+        size_t shown = 0;
+        for (size_t i = 0; i < menuItems_.size(); ++i) {
+            float w = font.measureText(menuItems_[i].label) + 16.f;
+            if (bx + w > buildX_ - 8.f) break;   // a narrow window keeps as many menus as fit; the logo menu has them all
+            barX_[i] = bx; barW_[i] = w; bx += w; shown = i + 1;
+            bool open = menuOpen_ && barMode_ && barOpen_ == static_cast<int>(i);
+            if (open) br(barX_[i], 3.f, barX_[i] + w, height_, UIC(0.17f, 0.17f, 0.20f), 1.f);
+            else if (barHovered_ == static_cast<int>(i)) br(barX_[i], 3.f, barX_[i] + w, height_ - 3.f, UIC(0.26f, 0.26f, 0.30f), 1.f);
+        }
+        barRight_ = bx;
+        // Build button: a play triangle that runs the current build system (Tools > Build).
+        if (buildHovered_) br(buildX_, 3.f, buildX_ + buildW_, height_ - 3.f, UIC(0.26f, 0.26f, 0.30f), 1.f);
+        float cx = buildX_ + buildW_ / 2.f, cy = height_ / 2.f, g = buildHovered_ ? 0.95f : 0.78f;
+        barRects.insert(barRects.end(), {cx - 4.f, cy - 6.f, 0,0, 0.35f, g, 0.45f, 1.f,  cx - 4.f, cy + 6.f, 0,0, 0.35f, g, 0.45f, 1.f,  cx + 6.f, cy, 0,0, 0.35f, g, 0.45f, 1.f});
+        flushSolid(barRects);
+        for (size_t i = 0; i < shown; ++i) {
+            bool lit = barHovered_ == static_cast<int>(i) || (menuOpen_ && barMode_ && barOpen_ == static_cast<int>(i));
+            float c = lit ? 1.f : 0.80f;
+            font.drawText(menuItems_[i].label, barX_[i] + 8.f, 8.f, c, c, c, 1.f);
+        }
+    }
+    float titleLeft = barRight_ + 12.f, titleRight = buildX_ - 8.f;
     float titleW = font.measureText(title_);
     float titleX = (titleLeft + titleRight) / 2.f - titleW / 2.f;
     if (titleX < titleLeft) titleX = titleLeft;
@@ -552,6 +590,17 @@ bool Titlebar::handleMenuEvent(const SDL_Event& e) {
     int visibleCount = (int)menuItems_.size();
     float arrowH = 0.f;
     float ddH = lastMenuH_ > 0.f ? lastMenuH_ : 2.f + visibleCount * itemH + arrowH * 2.f;
+    if (barMode_) { ddW = 0.f; ddH = 0.f; }
+    // While a menu is open, the bar still switches menus on hover and toggles on click.
+    if (e.type == SDL_MOUSEMOTION) {
+        int over = barIndexAt(e.motion.x, e.motion.y);
+        barHovered_ = over;
+        if (over >= 0) { if (over != barOpen_) openBarMenu(over); return true; }
+    }
+    if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == 1) {
+        int over = barIndexAt(e.button.x, e.button.y);
+        if (over >= 0) { if (over == barOpen_) closeMenu(); else openBarMenu(over); return true; }
+    }
     auto clampMenuScroll = [&] {
         int maxScroll = (int)menuItems_.size() - visibleCount;
         if (menuScroll_ < 0) menuScroll_ = 0;
@@ -627,6 +676,19 @@ bool Titlebar::handleMenuEvent(const SDL_Event& e) {
     return false;
 }
 
+int Titlebar::barIndexAt(int mx, int my) const {
+    if (my < 0 || my >= static_cast<int>(height_)) return -1;
+    for (size_t i = 0; i < barX_.size() && i < menuItems_.size(); ++i)
+        if (mx >= static_cast<int>(barX_[i]) && mx < static_cast<int>(barX_[i] + barW_[i])) return static_cast<int>(i);
+    return -1;
+}
+
+void Titlebar::openBarMenu(int index) {
+    if (index < 0 || index >= static_cast<int>(menuItems_.size()) || index >= static_cast<int>(barX_.size())) return;
+    menuOpen_ = true; barMode_ = true; barOpen_ = index; barAnchorX_ = barX_[index];
+    menuHovered_ = -1; submenuOpen_ = menuItems_[index].submenu; submenuHovered_ = -1; recentHovered_ = -1;
+}
+
 SDL_HitTestResult Titlebar::hitTest(int mx, int my, SDL_Window* window) {
     if (Application::instance().isBorderlessMaximized()) return SDL_HITTEST_NORMAL;
     int ww, wh; SDL_GetWindowSize(window, &ww, &wh);
@@ -646,6 +708,7 @@ SDL_HitTestResult Titlebar::hitTest(int mx, int my, SDL_Window* window) {
     if (my < static_cast<int>(height_)) {
         for (auto& btn : buttons_)
             if (mx >= static_cast<int>(btn.x) && mx <= static_cast<int>(btn.x + btn.w)) return SDL_HITTEST_NORMAL;
+        if (mx < static_cast<int>(barRight_) || overBuild(mx, my)) return SDL_HITTEST_NORMAL;
         return SDL_HITTEST_DRAGGABLE;
     }
     return SDL_HITTEST_NORMAL;
@@ -658,11 +721,16 @@ bool Titlebar::handleEvent(const SDL_Event& e, SDL_Window* window) {
         for (auto& btn : buttons_)
             btn.hovered = mx >= static_cast<int>(btn.x) && mx <= static_cast<int>(btn.x+btn.w)
                        && my >= static_cast<int>(btn.y) && my <= static_cast<int>(btn.y+btn.h);
+        barHovered_ = barIndexAt(mx, my);
+        buildHovered_ = overBuild(mx, my);
         return false;
     }
     if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == 1) {
         int mx = e.button.x, my = e.button.y;
         if (my < static_cast<int>(height_)) {
+            int over = barIndexAt(mx, my);
+            if (over >= 0) { openBarMenu(over); return true; }
+            if (overBuild(mx, my)) { Application::instance().runBuild(); return true; }
             for (auto& btn : buttons_) {
                 if (mx >= static_cast<int>(btn.x) && mx <= static_cast<int>(btn.x+btn.w)) {
                     switch (btn.type) {
@@ -671,7 +739,7 @@ bool Titlebar::handleEvent(const SDL_Event& e, SDL_Window* window) {
                             Application::instance().toggleMaximize();
                             return true;
                         case TitlebarButton::MINIMIZE: SDL_MinimizeWindow(window); return true;
-                        case TitlebarButton::MENU: menuOpen_ = !menuOpen_; if (!menuOpen_) menuHovered_ = -1; return true;
+                        case TitlebarButton::MENU: { bool open = !menuOpen_; closeMenu(); menuOpen_ = open; return true; }
                     }
                 }
             }

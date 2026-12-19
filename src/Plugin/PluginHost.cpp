@@ -16,6 +16,13 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <tlhelp32.h>
+#else
+#include <csignal>
+#include <cstdlib>
+#include <fcntl.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -471,6 +478,34 @@ static void writePluginHostPid(const PluginHostPaths& paths, DWORD pid) {
     } catch (...) {
     }
 }
+#else
+// POSIX: the host is the system python3 running the generated bootstrap. Its pid is kept in Local/plugin_host.pid.
+static fs::path pluginHostPidPath(const PluginHostPaths& paths) {
+    return fs::path(paths.dataDir) / "Local" / "plugin_host.pid";
+}
+
+static pid_t readLivePluginHostPid(const PluginHostPaths& paths) {
+    try {
+        long pid = 0;
+        { std::ifstream f(pluginHostPidPath(paths)); f >> pid; }
+        if (pid <= 1) return 0;
+        std::ifstream cmd("/proc/" + std::to_string(pid) + "/cmdline", std::ios::binary);
+        std::string line((std::istreambuf_iterator<char>(cmd)), std::istreambuf_iterator<char>());
+        if (line.find("moreno_plugin_bootstrap.py") == std::string::npos) return 0;
+        return static_cast<pid_t>(pid);
+    } catch (...) { return 0; }
+}
+
+static void killPluginHost(const PluginHostPaths& paths) {
+    pid_t pid = readLivePluginHostPid(paths);
+    if (pid > 0) {
+        kill(pid, SIGTERM);
+        for (int i = 0; i < 30 && kill(pid, 0) == 0; ++i) usleep(50000);
+        if (kill(pid, 0) == 0) kill(pid, SIGKILL);
+    }
+    std::error_code ec;
+    fs::remove(pluginHostPidPath(paths), ec);
+}
 #endif
 
 std::vector<PluginHost::Command> PluginHost::discoverCommandPaletteEntries(const std::string& packagesDir) {
@@ -621,7 +656,10 @@ bool PluginHost::writeBootstrapFiles(const PluginHostPaths& paths) {
               << "            try:\n"
               << "                self.data.update(_load_json_with_comments(path))\n"
               << "            except Exception: pass\n"
-              << "    def get(self, key, default=None): return self.data.get(key, default)\n"
+              << "    _defaults={'binary_file_patterns':[], 'file_exclude_patterns':[], 'folder_exclude_patterns':[], 'index_exclude_patterns':[], 'tab_size':4, 'translate_tabs_to_spaces':True, 'auto_complete_triggers':[], 'auto_complete_selector':'', 'rulers':[], 'show_definitions':True, 'trim_trailing_white_space_on_save':'none', 'ensure_newline_at_eof_on_save':False, 'default_line_ending':'unix', 'font_size':10, 'word_wrap':False, 'wrap_width':0}\n"
+              << "    def get(self, key, default=None):\n"
+              << "        if key in self.data: return self.data[key]\n"
+              << "        return self._defaults.get(key) if default is None else default\n"
               << "    def set(self, key, value): self.data[key]=value\n"
               << "    def erase(self, key): self.data.pop(key, None)\n"
               << "    def has(self, key): return key in self.data\n"
@@ -719,7 +757,7 @@ bool PluginHost::writeBootstrapFiles(const PluginHostPaths& paths) {
               << "    def sel(self): return self._sel\n"
               << "    def insert(self, edit, point, characters): self.text=self.text[:point]+str(characters)+self.text[point:]; self._dirty=True; self._set_cursor(point+len(str(characters))); self._emit(False)\n"
               << "    def replace(self, edit, region, characters): self.text=self.text[:region.begin()]+str(characters)+self.text[region.end():]; self._dirty=True; self._set_cursor(region.begin()+len(str(characters))); self._emit(False)\n"
-              << "    def substr(self, region): return self.text[region.begin():region.end()]\n"
+              << "    def substr(self, region): return self.text[region.begin():region.end()] if hasattr(region, 'begin') else self.text[int(region):int(region)+1]\n"
               << "    def line(self, point):\n"
               << "        point=max(0,min(int(point),len(self.text))); start=self.text.rfind('\\n',0,point)+1; end=self.text.find('\\n',point)\n"
               << "        if end < 0: end=len(self.text)\n"
@@ -814,6 +852,7 @@ bool PluginHost::writeBootstrapFiles(const PluginHostPaths& paths) {
               << "            except Exception as e: print('[bridge-watch-error]', e)\n"
               << "            time.sleep(0.05)\n"
               << "    def _emit(self, focus=False):\n"
+              << "        if self._settings.get('output_panel') and not self.__dict__.get('_panel_shown'): return\n"
               << "        bridge=os.environ.get('MORENO_BRIDGE_DIR','')\n"
               << "        if not bridge: return\n"
               << "        os.makedirs(bridge, exist_ok=True)\n"
@@ -900,7 +939,10 @@ bool PluginHost::writeBootstrapFiles(const PluginHostPaths& paths) {
               << "        if on_cancel: on_cancel()\n"
               << "        return None\n"
               << "    def run_command(self, name, args=None):\n"
-              << "        args=args or {}; cls=_find_command_class(name)\n"
+              << "        args=args or {}\n"
+              << "        if name == 'show_panel': self.show_panel(args.get('panel', '')); return\n"
+              << "        if name == 'hide_panel': return\n"
+              << "        cls=_find_command_class(name)\n"
               << "        if not cls: print('[window-command]', name, args); return\n"
               << "        plugin_mod=__import__('sub'+'lime_plugin')\n"
               << "        base=getattr(plugin_mod, 'WindowCommand', None)\n"
@@ -915,7 +957,7 @@ bool PluginHost::writeBootstrapFiles(const PluginHostPaths& paths) {
               << "        key=str(name)\n"
               << "        panel=getattr(self, '_output_panels', {}).get(key)\n"
               << "        if panel and panel.is_valid(): return _ensure_view_api(panel)\n"
-              << "        v=_ensure_view_api(View(self)); v.set_name(key); v.set_scratch(True); v.settings().set('output_panel', key); self._views.append(v); self._output_panels[key]=v; return v\n"
+              << "        v=_ensure_view_api(View(self)); v.settings().set('output_panel', key); v.set_name(key); v.set_scratch(True); self._views.append(v); self._output_panels[key]=v; return v\n"
               << "    def find_output_panel(self, name):\n"
               << "        panel=getattr(self, '_output_panels', {}).get(str(name))\n"
               << "        return _ensure_view_api(panel) if panel and panel.is_valid() else None\n"
@@ -925,7 +967,7 @@ bool PluginHost::writeBootstrapFiles(const PluginHostPaths& paths) {
               << "    def show_panel(self, panel='', toggle=False):\n"
               << "        name=str(panel).split('.', 1)[1] if str(panel).startswith('output.') else str(panel)\n"
               << "        view=self.find_output_panel(name)\n"
-              << "        if view: self.focus_view(view)\n"
+              << "        if view: view.__dict__['_panel_shown']=True; view._emit(True); self.focus_view(view)\n"
               << "    def views(self):\n"
               << "        self._views=[_ensure_view_api(v) for v in self._views if getattr(v, 'is_valid', lambda: True)()]\n"
               << "        return list(self._views)\n"
@@ -1237,16 +1279,74 @@ void PluginHost::launchHost(const PluginHostPaths& paths, const std::string& com
     } else {
         appendLog("[plugin-host] failed to launch bundled host: " + std::to_string(GetLastError()));
     }
+#else
+    fs::path log = fs::path(paths.dataDir) / "Local" / "Console.log";
+    fs::path bridge = fs::path(paths.dataDir) / "Local" / "PluginBridge";
+    fs::create_directories(log.parent_path());
+    fs::create_directories(bridge);
+    auto appendLog = [&](const std::string& line) {
+        try {
+            std::ofstream out(log, std::ios::binary | std::ios::app);
+            out << line << "\n";
+        } catch (...) {}
+    };
+    appendLog("[plugin-host] loading " + std::to_string(scripts.size()) + " plugin scripts");
+    if (persistent) killPluginHost(paths);
+    const char* pythonEnv = std::getenv("MORENO_PYTHON");
+    std::string python = (pythonEnv && *pythonEnv) ? pythonEnv : "python3";
+    std::vector<std::pair<std::string, std::string>> env = {
+        {"MORENO_EXE_PATH", (fs::path(paths.exeDir) / "moreno_text").string()},
+        {"MORENO_API_PATH", (fs::path(paths.libDir) / "python38").string()},
+        {"MORENO_PACKAGES_DIR", paths.packagesDir},
+        {"MORENO_PACKAGES_PATH", paths.packagesDir},
+        {"MORENO_INSTALLED_PACKAGES_PATH", paths.installedPackagesDir},
+        {"MORENO_CACHE_PATH", paths.cacheDir},
+        {"MORENO_PACKAGE_PATHS", packageList},
+        {"MORENO_PLUGIN_SCRIPTS", scriptList},
+        {"MORENO_CONSOLE_LOG", log.string()},
+        {"MORENO_BRIDGE_DIR", bridge.string()},
+        {"MORENO_PARENT_PID", std::to_string(getpid())},
+        {"PYTHONDONTWRITEBYTECODE", "1"},
+    };
+    std::string bootPath = boot.string(), pidPath = pluginHostPidPath(paths).string(), cwd = paths.dataDir;
+    // Double fork so the host is reparented to init and never lingers as a zombie of the editor.
+    pid_t child = fork();
+    if (child < 0) { appendLog("[plugin-host] fork failed"); return; }
+    if (child == 0) {
+        pid_t host = fork();
+        if (host != 0) _exit(host < 0 ? 1 : 0);
+        setsid();
+        for (auto& kv : env) setenv(kv.first.c_str(), kv.second.c_str(), 1);
+        if (commandName.empty()) unsetenv("MORENO_PLUGIN_COMMAND"); else setenv("MORENO_PLUGIN_COMMAND", commandName.c_str(), 1);
+        if (persistent) setenv("MORENO_PLUGIN_PERSISTENT", "1", 1); else unsetenv("MORENO_PLUGIN_PERSISTENT");
+        if (persistent) {
+            int pf = open(pidPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (pf >= 0) { std::string text = std::to_string(getpid()); (void)!write(pf, text.data(), text.size()); close(pf); }
+        }
+        int devnull = open("/dev/null", O_RDWR);
+        int out = open(log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (devnull >= 0) dup2(devnull, 0);
+        if (out >= 0) { dup2(out, 1); dup2(out, 2); }
+        for (int fd = 3; fd < 1024; ++fd) close(fd);
+        if (chdir(cwd.c_str()) != 0) {}
+        execlp(python.c_str(), python.c_str(), "-u", bootPath.c_str(), static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    int status = 0;
+    waitpid(child, &status, 0);
 #endif
 }
 
 void PluginHost::start(const PluginHostPaths& paths) { launchHost(paths, "", true); }
-void PluginHost::stop(const PluginHostPaths&) {
+void PluginHost::stop(const PluginHostPaths& paths) {
+    (void)paths;
 #ifdef _WIN32
     if (pluginHostJob) {
         CloseHandle(pluginHostJob);
         pluginHostJob = nullptr;
     }
+#else
+    killPluginHost(paths);
 #endif
 }
 void PluginHost::runCommand(const PluginHostPaths& paths, const std::string& commandName) {
