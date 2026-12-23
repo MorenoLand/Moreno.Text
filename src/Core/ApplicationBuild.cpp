@@ -1,6 +1,7 @@
 // Build systems (.sublime-build files), build output, and the project-wide symbol index behind
 // Goto Symbol in Project, Goto Definition and Goto Reference.
 #include "Core/Application.h"
+#include "Settings/SettingsManager.h"
 #include "Syntax/SyntaxHighlighter.h"
 #include <nlohmann/json.hpp>
 #include <SDL2/SDL.h>
@@ -198,6 +199,18 @@ void Application::appendToBuildTab(const std::string& chunk) {
     }
 }
 
+void Application::toggleSaveAllOnBuild() {
+    auto& settings = SettingsManager::instance();
+    settings.set("save_all_on_build", !settings.get<bool>("save_all_on_build", true));
+    settings.save();
+}
+
+void Application::showBuildResults() {
+    for (size_t i = 0; i < tabs_.size(); ++i) if (tabs_[i].fileName == "Build Results") { switchToTab(i); return; }
+    pluginStatusText_ = "No build results yet";
+    pluginStatusUntil_ = SDL_GetTicks() + 3000;
+}
+
 void Application::showBuildTab() {
     for (size_t i = 0; i < tabs_.size(); ++i) {
         if (tabs_[i].fileName == "Build Results") {
@@ -297,7 +310,8 @@ void Application::runBuild() {
 }
 
 void Application::startBuild(const nlohmann::json& spec, const std::string& label) {
-    saveAll();
+    if (SettingsManager::instance().get<bool>("save_all_on_build", true)) saveAll();
+    else if (dirty_ && !openFilePath_.empty()) saveFile();
     std::map<std::string, std::string> vars;
     fs::path file = openFilePath_;
     if (!openFilePath_.empty()) {

@@ -229,6 +229,20 @@ int Application::runSelfTest(const std::string& resultPath) {
     expect("snippet transform follows typing", "foo Foo f00");
     endSnippet();
 
+    {
+        textBuffer = "a\n\nb1\nb2\n\nc"; invalidateLineIndex(); selections_.clear(); selections_.emplace_back(4);
+        expandSelectionToParagraph();
+        check("expand to paragraph stops at blank lines", selections_[0].min() == 3 && selections_[0].max() == 9, std::to_string(selections_[0].min()) + "-" + std::to_string(selections_[0].max()));
+        selections_.clear(); selections_.emplace_back(7);
+        expandSelectionToPreviousLine(); expandSelectionToPreviousLine();
+        check("expand to line upward takes in the line above", selections_[0].min() == 3 && selections_[0].max() == 9, std::to_string(selections_[0].min()) + "-" + std::to_string(selections_[0].max()));
+        while (tabs_.size() < 3) newBuffer();
+        switchToTab(0); switchToTab(2); switchToTab(1);
+        stepTabStack(1); check("the tab stack goes to the last used tab", activeTab_ == 2);
+        stepTabStack(1); check("the tab stack keeps walking back", activeTab_ == 0);
+        endTabStack(); stepTabStack(1); check("releasing the key settles the order", activeTab_ == 1); endTabStack();
+    }
+
     // Replace works on what was matched, not on the length of the pattern.
     {
         auto prepare = [&](const char* text, const char* query, const char* with, bool regex) {

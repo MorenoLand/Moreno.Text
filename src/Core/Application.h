@@ -166,6 +166,7 @@ struct TabBuffer {
     std::string pluginColorScheme;
     std::string manualSyntaxName;
     bool pluginOwned = false;
+    uint64_t lastUsed = 0;   // larger means visited more recently
 };
 
 enum class StatusPopup { None, Indent, Syntax };
@@ -261,6 +262,8 @@ public:
     void expandSelectionToTag();
     void expandSelectionToLine();
     void expandSelectionToWord();
+    void expandSelectionToParagraph();
+    void expandSelectionToPreviousLine();
     void expandSelectionToBrackets();
     void expandSelectionToIndentation();
     void expandSelectionToScope();
@@ -325,6 +328,12 @@ public:
     void useSelectionForReplace();
     void replaceNext();
     void setMark();
+    void clearMark() { markPos_ = std::string::npos; }
+    void stepTabStack(int direction);
+    void endTabStack();
+    void toggleSaveAllOnBuild();
+    void showBuildResults();
+    bool menuChecked(const std::string& label) const;
     void selectToMark();
     void deleteToMark();
     void swapWithMark();
@@ -639,6 +648,9 @@ private:
     void executePluginCommand(int index);
     // tabs
     std::vector<TabBuffer> tabs_;
+    std::vector<size_t> tabStack_;   // tabs by last visit while Ctrl+Tab is held, empty otherwise
+    size_t tabStackPos_ = 0;
+    uint64_t tabClock_ = 0;
     size_t activeTab_ = 0;
     std::vector<EditorGroup> editorGroups_;
     size_t activeGroup_ = 0;

@@ -120,8 +120,8 @@ void Application::registerCommandHandlers() {
     withArgs("scroll_lines", [=](const json& a) { float step = static_cast<float>(integer(a, "amount", 1)); scrollY_ = std::max(0.f, scrollY_ - step * 20.f); });
     plain("next_view", [this] { nextTab(); });
     plain("prev_view", [this] { previousTab(); });
-    plain("next_view_in_stack", [this] { nextTab(); });
-    plain("prev_view_in_stack", [this] { previousTab(); });
+    plain("next_view_in_stack", [this] { stepTabStack(1); });
+    plain("prev_view_in_stack", [this] { stepTabStack(-1); });
     plain("cancel", [this] { singleSelection(); });
     plain("single_selection", [this] { singleSelection(); });
     plain("indent", [this] { indentSelection(); });
@@ -131,11 +131,16 @@ void Application::registerCommandHandlers() {
     withArgs("expand_selection", [=](const json& a) {
         std::string to = text(a, "to", "scope");
         if (to == "line") expandSelectionToLine();
+        else if (to == "line_prev") expandSelectionToPreviousLine();
+        else if (to == "word") expandSelectionToWord();
+        else if (to == "paragraph") expandSelectionToParagraph();
+        else if (to == "tag") expandSelectionToTag();
         else if (to == "brackets") expandSelectionToBrackets();
         else if (to == "indentation") expandSelectionToIndentation();
         else expandSelectionToScope();
     });
-    plain("expand_selection_to_paragraph", [this] { expandSelectionToIndentation(); });
+    plain("expand_selection_to_paragraph", [this] { expandSelectionToParagraph(); });
+    plain("toggle_save_all_on_build", [this] { toggleSaveAllOnBuild(); });
     plain("find_under_expand_skip", [this] { quickSkipNext(); });
     plain("close_tag", [this] { closeTag(); });
     plain("fold_tag_attributes", [this] { foldTagAttributes(); });
@@ -213,7 +218,7 @@ void Application::registerCommandHandlers() {
     withArgs("move_to_neighboring_group", [=](const json& a) { moveFileToNeighboringGroup(flag(a, "forward", true)); });
     withArgs("select_by_index", [=](const json& a) { selectTabByIndex(static_cast<size_t>(std::max(0, integer(a, "index", 0)))); });
     plain("select_last_tab", [this] { selectLastTab(); });
-    plain("wrap_lines", [this] { wrapParagraph(80); });
+    withArgs("wrap_lines", [=](const json& a) { wrapParagraph(integer(a, "width", 80)); });
     plain("set_mark", [this] { setMark(); });
     plain("select_to_mark", [this] { selectToMark(); });
     plain("delete_to_mark", [this] { deleteToMark(); });

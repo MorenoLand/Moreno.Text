@@ -88,7 +88,18 @@ void Titlebar::buildMenu() {
     indentKids.push_back(leaf("Convert Indentation to Spaces", [] { Application::instance().convertIndentationMenu(true); }));
     indentKids.push_back(leaf("Convert Indentation to Tabs", [] { Application::instance().convertIndentationMenu(false); }));
     replaceItem(view, "Indentation...", group("Indentation", std::move(indentKids)));
+    auto insertAfter = [](std::vector<TitlebarMenuItem>& list, const std::string& label, TitlebarMenuItem item) {
+        for (size_t i = 0; i < list.size(); ++i) if (list[i].label == label) { list.insert(list.begin() + static_cast<std::ptrdiff_t>(i) + 1, std::move(item)); return; }
+    };
+    auto keyed = [&](const std::string& label, const std::string& keys, std::function<void()> fn) { TitlebarMenuItem it = leaf(label, std::move(fn)); it.shortcut = keys; return it; };
+    insertAfter(submenus_[2], "Expand Selection to Word", leaf("Expand Selection to Paragraph", [] { Application::instance().expandSelectionToParagraph(); }));
+    insertAfter(submenus_[2], "Expand Selection to Line", leaf("Expand Selection to Line Upward", [] { Application::instance().expandSelectionToPreviousLine(); }));
+    insertAfter(submenus_[5], "Previous File", keyed("Previous File in Stack", "Ctrl+Shift+Tab", [] { Application::instance().stepTabStack(-1); Application::instance().endTabStack(); }));
+    insertAfter(submenus_[5], "Previous File", keyed("Next File in Stack", "Ctrl+Tab", [] { Application::instance().stepTabStack(1); Application::instance().endTabStack(); }));
+    insertAfter(submenus_[6], "Cancel Build", leaf("Save All on Build", [] { Application::instance().toggleSaveAllOnBuild(); }));
+    insertAfter(submenus_[6], "Cancel Build", leaf("Show Build Results", [] { Application::instance().showBuildResults(); }));
     for (auto& item : edit) {
+        if (item.label == "Mark") insertAfter(item.children, "Swap with Mark", leaf("Clear Mark", [] { Application::instance().clearMark(); }));
         if (item.label != "Code Folding") continue;
         for (int level = 4; level <= 9; ++level) item.children.push_back(leaf("Fold Level " + std::to_string(level), [level] { Application::instance().foldByLevel(level); }));
     }
@@ -235,7 +246,7 @@ int Titlebar::flyoutFirstRow(size_t count) {
 static float flyoutWidth(FontAtlas& font, const std::vector<TitlebarMenuItem>& items) {
     float w = 180.f;
     for (auto& item : items) {
-        float iw = font.measureText(item.label) + 48.f;
+        float iw = font.measureText(item.label) + 54.f;
         if (!item.shortcut.empty()) iw += font.measureText(item.shortcut) + 36.f;
         w = std::max(w, iw);
     }
@@ -247,7 +258,7 @@ static std::vector<PopupRow> menuRows(const std::vector<TitlebarMenuItem>& items
     rows.reserve(items.size());
     for (const auto& item : items) {
         bool opens = item.submenu >= 0 || !item.children.empty() || item.shortcut == ">";
-        rows.push_back({item.label, opens ? std::string() : item.shortcut, item.separator, item.action || opens, false, opens});
+        rows.push_back({item.label, opens ? std::string() : item.shortcut, item.separator, item.action || opens, !item.separator && item.children.empty() && Application::instance().menuChecked(item.label), opens});
     }
     return rows;
 }
@@ -308,7 +319,7 @@ void Titlebar::getMenuPanelRects(FontAtlas& font, int windowW, int windowH, SDL_
     for (auto& item : menuItems_) {
         float w = font.measureText(item.label);
         if (!item.shortcut.empty()) w += font.measureText(item.shortcut) + 24.f;
-        if (w + 32.f > maxW) maxW = std::ceil(w + 32.f);
+        if (w + 46.f > maxW) maxW = std::ceil(w + 46.f);
     }
     float itemH = 24.f;
     float ddW = maxW, ddH = 4.f + static_cast<float>(menuItems_.size()) * itemH;
@@ -322,7 +333,7 @@ void Titlebar::getMenuPanelRects(FontAtlas& font, int windowW, int windowH, SDL_
     for (auto& item : sm) {
         float w = font.measureText(item.label);
         if (!item.shortcut.empty()) w += font.measureText(item.shortcut) + 36.f;
-        if (w + 48.f > sw) sw = std::ceil(w + 48.f);
+        if (w + 54.f > sw) sw = std::ceil(w + 54.f);
     }
     float sx = ddW + 2.f, sy = 2.f + submenuOpen_ * itemH;
     if (barMode_) { sx = barAnchorX_; sy = 0.f; }
@@ -349,7 +360,7 @@ void Titlebar::drawMenuPopup(FontAtlas& font, float ox, float oy) {
     for (auto& item : menuItems_) {
         float w = font.measureText(item.label);
         if (!item.shortcut.empty()) w += font.measureText(item.shortcut) + 24.f;
-        if (w + 32.f > maxW) maxW = std::ceil(w + 32.f);
+        if (w + 46.f > maxW) maxW = std::ceil(w + 46.f);
     }
     float ddX = -ox, ddY = height_ - oy;
     float itemH = 24.f;
@@ -366,7 +377,7 @@ void Titlebar::drawMenuPopup(FontAtlas& font, float ox, float oy) {
     const bool windowed = ox != 0.f || oy != 0.f;
     auto list = [&](float x, float y, float w, int hover, int first, int visible, const std::vector<TitlebarMenuItem>& items) {
         PopupListView view;
-        view.x = x; view.y = y; view.w = w; view.rowH = itemH; view.hover = hover; view.first = first; view.visible = visible; view.windowed = windowed; view.framed = !isSinglePanelMenu();
+        view.x = x; view.y = y; view.w = w; view.rowH = itemH; view.hover = hover; view.first = first; view.visible = visible; view.windowed = windowed; view.framed = !isSinglePanelMenu(); view.textX = 26.f;
         drawPopupList(font, view, menuRows(items));
     };
     if (!barMode_) list(ddX, ddY, ddW, menuHovered_, menuScroll_, visibleCount, menuItems_);
@@ -377,7 +388,7 @@ void Titlebar::drawMenuPopup(FontAtlas& font, float ox, float oy) {
         for (auto& item : sm) {
             float w = font.measureText(item.label);
             if (!item.shortcut.empty()) w += font.measureText(item.shortcut) + 36.f;
-            if (w + 48.f > sw) sw = std::ceil(w + 48.f);
+            if (w + 54.f > sw) sw = std::ceil(w + 54.f);
         }
         float sh = 4.f + static_cast<float>(sm.size()) * itemH;
         bool popupLocal = ox != 0.f || oy != 0.f;

@@ -75,6 +75,8 @@ int Application::runSnapshots(const std::string& folder) {
         GLRenderer::endFrame();
     }
     titlebar_->closeMenuPopup();
+    titlebar_->handleEvent(press(250, titleMid), window_); titlebar_->handleEvent(motion(262, static_cast<int>(titlebar_->height()) + 14 + 24 * 8), window_); shoot("menu_checks");
+    titlebar_->closeMenuPopup();
     motion(0, 0);
     commandPalette(); shoot("palette"); commandPalette_.query = "sel"; commandPalette_.cursor = commandPalette_.anchor = 3; updateCommandPalette(); shoot("palette_query"); commandPalette_.active = false;
     commandGotoSymbol(); shoot("goto_symbol"); goto_.active = false;

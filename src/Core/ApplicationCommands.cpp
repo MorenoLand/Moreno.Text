@@ -218,6 +218,32 @@ void Application::expandSelectionToWord() {
     ensureCursorVisible();
 }
 
+// Grows each selection to the run of non-blank lines around it.
+void Application::expandSelectionToParagraph() {
+    for (auto& sel : selections_) {
+        auto blank = [&](size_t line) { size_t s = lineStartForLine(line); return isBlank(textBuffer, s, lineEnd(s)); };
+        size_t first = lineOfPos(sel.min()), last = lineOfPos(sel.max()), total = totalLines();
+        if (sel.hasSelection() && last > first && lineStartForLine(last) == sel.max()) --last;
+        if (blank(first) && first == last) continue;
+        while (first > 0 && !blank(first - 1)) --first;
+        while (last + 1 < total && !blank(last + 1)) ++last;
+        sel.anchor = lineStartForLine(first);
+        sel.cursor = std::min(textBuffer.size(), lineEnd(lineStartForLine(last)) + 1);
+    }
+    ensureCursorVisible();
+}
+
+void Application::expandSelectionToPreviousLine() {
+    for (auto& sel : selections_) {
+        size_t a = sel.min(), b = sel.max();
+        const bool wholeLines = sel.hasSelection() && a == lineStart(a) && (b == textBuffer.size() || textBuffer[b - 1] == '\n');
+        if (!wholeLines) { b = std::min(textBuffer.size(), lineEnd(b) + 1); a = lineStart(a); }
+        else if (a > 0) a = lineStart(a - 1);
+        sel.anchor = b; sel.cursor = a;
+    }
+    ensureCursorVisible();
+}
+
 void Application::expandSelectionToBrackets() {
     if (selections_.empty()) return;
     auto& sel = selections_[0];

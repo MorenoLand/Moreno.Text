@@ -27,6 +27,26 @@ void Application::previousTab() {
     if (tabs_.size() > 1) switchToTab((activeTab_ + tabs_.size() - 1) % tabs_.size());
 }
 
+// Ctrl+Tab walks the tabs from the most to the least recently used one; the order settles when Ctrl is released.
+void Application::stepTabStack(int direction) {
+    if (tabs_.size() < 2) return;
+    if (tabStack_.size() != tabs_.size()) {
+        tabs_[activeTab_].lastUsed = ++tabClock_;
+        tabStack_.resize(tabs_.size());
+        for (size_t i = 0; i < tabStack_.size(); ++i) tabStack_[i] = i;
+        std::stable_sort(tabStack_.begin(), tabStack_.end(), [&](size_t a, size_t b) { return tabs_[a].lastUsed > tabs_[b].lastUsed; });
+        tabStackPos_ = 0;
+    }
+    tabStackPos_ = (tabStackPos_ + (direction > 0 ? 1 : tabStack_.size() - 1)) % tabStack_.size();
+    switchToTab(tabStack_[tabStackPos_]);
+}
+
+void Application::endTabStack() {
+    if (tabStack_.empty()) return;
+    tabStack_.clear();
+    if (activeTab_ < tabs_.size()) tabs_[activeTab_].lastUsed = ++tabClock_;
+}
+
 void Application::selectTabByIndex(size_t index) {
     if (index < tabs_.size() && index != activeTab_) switchToTab(index);
 }

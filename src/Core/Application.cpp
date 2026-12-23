@@ -2677,7 +2677,9 @@ void Application::switchToTab(size_t index) {
     if (index >= tabs_.size() || index == activeTab_) return;
     if (pluginQuickPanel_.active) finishPluginQuickPanel(-1);
     closeAllPopups();
+    if (tabStack_.empty() && activeTab_ < tabs_.size()) tabs_[activeTab_].lastUsed = ++tabClock_;
     saveCurrentTab(); loadTab(index); normalizeEditorGroups(); saveSession();
+    if (tabStack_.empty() && activeTab_ < tabs_.size()) tabs_[activeTab_].lastUsed = ++tabClock_;
 }
 
 void Application::closeTabNow(size_t index) {
@@ -3464,6 +3466,13 @@ static const ExtraPaletteCommand extraPaletteCommands[] = {
     {"File: Save with Encoding","",[](Application& a){ a.openSaveEncodingPicker(); }},
     {"File: Line Endings Windows","",[](Application& a){ a.convertLineEndings(true); }},
     {"File: Line Endings Unix","",[](Application& a){ a.convertLineEndings(false); }},
+    {"Expand Selection to Paragraph","",[](Application& a){ a.expandSelectionToParagraph(); }},
+    {"Expand Selection to Line Upward","",[](Application& a){ a.expandSelectionToPreviousLine(); }},
+    {"Clear Mark","Ctrl+K Ctrl+G",[](Application& a){ a.clearMark(); }},
+    {"Next File in Stack","Ctrl+Tab",[](Application& a){ a.stepTabStack(1); a.endTabStack(); }},
+    {"Previous File in Stack","Ctrl+Shift+Tab",[](Application& a){ a.stepTabStack(-1); a.endTabStack(); }},
+    {"Show Build Results","",[](Application& a){ a.showBuildResults(); }},
+    {"Toggle Save All on Build","",[](Application& a){ a.toggleSaveAllOnBuild(); }},
     {"File: Print","",[](Application& a){ a.printDocument(); }},
     {"Copy as HTML","",[](Application& a){ a.copyAsHtml(); }},
     {"Macro: Record/Stop","Ctrl+Q",[](Application& a){ a.toggleMacroRecording(); }},
@@ -4476,6 +4485,7 @@ void Application::handleEvents() {
         }
         if (inputDrag_ && e.type == SDL_MOUSEBUTTONUP) inputDrag_ = 0;
         // find mode input
+        if ((e.type == SDL_KEYUP && (e.key.keysym.sym == SDLK_LCTRL || e.key.keysym.sym == SDLK_RCTRL)) || (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST)) endTabStack();
         if (!find_.active) findEditorFocus_ = find_.inSelection = false;   // reopening the panel always starts in its field
         if (find_.active && !findEditorFocus_ && e.type == SDL_KEYDOWN) {
             auto mod = e.key.keysym.mod; auto sym = e.key.keysym.sym;
@@ -5690,6 +5700,7 @@ void Application::handleEvents() {
                 if (ctrl && sym == SDLK_a) { selectToMark(); continue; }
                 if (ctrl && sym == SDLK_w) { deleteToMark(); continue; }
                 if (ctrl && sym == SDLK_x) { swapWithMark(); continue; }
+                if (ctrl && sym == SDLK_g) { clearMark(); continue; }
                 if (ctrl && sym == SDLK_y) { yank(); continue; }
                 if (ctrl && sym == SDLK_c) { showAtCenter(); continue; }
                 if (ctrl && sym == SDLK_j) { unfoldAll(); continue; }
