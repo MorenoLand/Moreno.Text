@@ -46,6 +46,89 @@ int Application::runSelfTest(const std::string& resultPath) {
     check("stale line index is detected", totalLines() == 2, "totalLines=" + std::to_string(totalLines()));
     check("lineStartForLine past the end is safe", lineStartForLine(4) == textBuffer.size());
 
+    {   // rows: folds, wrapping and marks
+        fresh("a {\n  one\n  two\n}\nlast");
+        toggleFold(0); syncRows();
+        check("a fold takes its lines off the screen", rowCount() == 3 - 1 && rowOfLine(4) == 1, "rows=" + std::to_string(rowCount()));
+        float x = -1.f;
+        check("down steps over a fold", lineOfPos(stepRows(0, 1, x)) == 4);
+        check("a caret inside a fold comes out at its first line", skipFold(6, false) == 3 && lineOfPos(skipFold(6, true)) == 4);
+        bookmarks_ = {4}; trackLineMarks();
+        textBuffer.insert(0, "new\n"); invalidateLineIndex(); syncRows();
+        check("folds and bookmarks move with the text", foldedRegions_.count({1, 4}) == 1 && bookmarks_ == std::set<int>{5});
+        selections_[0] = SelRange(lineStartForLine(2)); ensureCursorVisible();
+        check("moving the caret into a fold opens it", foldedRegions_.empty());
+        newBuffer();
+        check("bookmarks belong to one tab", bookmarks_.empty());
+        fresh("    alpha beta gamma delta epsilon zeta\nend");
+        const bool wrap = wordWrap_; const int column = wrapColumn_;
+        wordWrap_ = true; wrapColumn_ = 20; syncRows();
+        check("a long line wraps after spaces", rowCount() == 4 && rowAt(1).line == 0 && !rowAt(1).first && textBuffer.compare(rowAt(1).start, 5, "delta") == 0, "rows=" + std::to_string(rowCount()) + " second at " + std::to_string(rowAt(1).start));
+        check("wrapped rows keep the indent", rowAt(1).indent > 0.f);
+        bool covered = rowAt(0).start == 0;
+        for (size_t row = 0; row + 1 < 3; ++row) covered = covered && rowAt(row).end == rowAt(row + 1).start;
+        check("wrapped rows cover the whole line", covered && rowAt(2).end == lineEnd(0));
+        for (size_t pos = 0; pos <= lineEnd(0); ++pos) covered = covered && posInRow(rowAt(rowOfPos(pos)), xInRow(rowAt(rowOfPos(pos)), pos)) == pos;
+        check("every position in a wrapped line maps to a place and back", covered);
+        x = -1.f;
+        check("down moves by rows inside a wrapped line", rowOfPos(stepRows(0, 1, x)) == 1);
+        wordWrap_ = wrap; wrapColumn_ = column;
+        fresh("ab <x> 2 * (3 + 4)");
+        selections_ = {SelRange(0, 2), SelRange(3, 6), SelRange(7, 18)};
+        evaluateSelection();
+        expect("evaluate leaves text alone and works out sums", "ab <x> 14");
+        encodeHtmlSelection();
+        expect("encode html characters", "ab &lt;x&gt; 14");
+        rot13Selection();
+        check("rot13 changes every selection", textBuffer.compare(0, 2, "no") == 0, textBuffer);
+        fresh("one  \ntwo\t\r\nthree", 14); trimTrailingWhitespace();
+        expect("trim trailing whitespace keeps line endings", "one\ntwo\r\nthree");
+        check("trim keeps the caret on its text", textBuffer.compare(selections_[0].cursor, 3, "ree") == 0, std::to_string(selections_[0].cursor));
+        fresh("see (https://example.com/a_(b)), ok");
+        check("a link stops at its own closing bracket", linkAt(10) == "https://example.com/a_(b)" && linkAt(1).empty(), linkAt(10));
+    }
+
+    {   // vi keys
+        auto type = [&](const std::string& keys) {
+            for (char c : keys) {
+                SDL_Event e{};
+                if (c == '\x1b') { e.type = SDL_KEYDOWN; e.key.keysym.sym = SDLK_ESCAPE; handleViEvent(e); continue; }
+                e.type = SDL_TEXTINPUT; e.text.text[0] = c;
+                if (!handleViEvent(e)) insertText(std::string(1, c));
+            }
+        };
+        const bool was = viOn_;
+        viOn_ = true;
+        auto vi = [&](const char* name, const std::string& text, size_t at, const std::string& keys, const std::string& want, size_t caret) {
+            viMode_ = ViMode::Normal; viKeys_.clear(); fresh(text, at); type(keys);
+            check((std::string("vi ") + name).c_str(), textBuffer == want && selections_[0].cursor == caret, "got '" + std::string(textBuffer) + "' at " + std::to_string(selections_[0].cursor));
+        };
+        vi("dw", "one two three", 0, "dw", "two three", 0);
+        vi("2dw", "one two three", 0, "2dw", "three", 0);
+        vi("dd and p", "a\nb\nc", 0, "ddp", "b\na\nc", 2);
+        vi("dd on the last line", "a\nb", 2, "dd", "a", 0);
+        vi("cw", "one two", 0, "cwsix\x1b", "six two", 2);
+        vi("cw then .", "one one", 0, "cwsix\x1bw.", "six six", 6);
+        vi("ci(", "f(a, b)", 3, "ci(x\x1b", "f(x)", 2);
+        vi("di\"", "x = \"abc\";", 6, "di\"", "x = \"\";", 5);
+        vi("dt,", "ab, c", 0, "dt,", ", c", 0);
+        vi("d%", "f(a(b)) z", 1, "d%", "f z", 1);
+        vi("3x", "abcdef", 1, "3x", "aef", 1);
+        vi("o", "a\nb", 0, "onew\x1b", "a\nnew\nb", 4);
+        vi("visual d", "abcdef", 1, "vlld", "aef", 1);
+        vi("visual line d", "a\nb\nc", 0, "Vjd", "c", 0);
+        vi("yyP", "a\nb", 2, "yyP", "a\nb\nb", 2);
+        vi("G and gg", "a\nb\nc", 0, "Gx", "a\nb\n", 4);
+        vi("J", "a\n  b", 0, "J", "a b", 1);
+        vi("r", "abc", 1, "rx", "axc", 1);
+        vi("~", "abc", 0, "~~", "ABc", 2);
+        vi("gUw", "abc def", 0, "gUw", "ABC def", 0);
+        vi("daw", "one two three", 5, "daw", "one three", 4);
+        vi("$ stops on the last letter", "abc", 0, "$", "abc", 2);
+        vi("x then u", "abc", 0, "xu", "abc", 0);
+        viOn_ = was; viMode_ = ViMode::Normal; viKeys_.clear();
+    }
+
     fresh("one\ntwo\nthree", 0);
     selections_[0] = SelRange(0, 13);
     indentSelection();

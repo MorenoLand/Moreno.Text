@@ -323,7 +323,7 @@ void Application::openProjectFile(const std::string& path) {
         if (st.contains("tab_size") && st["tab_size"].is_number_integer()) { tabSize_ = std::clamp(st["tab_size"].get<int>(), 1, 16); syntax_->setTabSize(tabSize_); }
         if (st.contains("translate_tabs_to_spaces") && st["translate_tabs_to_spaces"].is_boolean()) { useTabs_ = !st["translate_tabs_to_spaces"].get<bool>(); syntax_->setUseTabs(useTabs_); }
         if (st.contains("rulers") && st["rulers"].is_array()) { rulers_.clear(); for (auto& r : st["rulers"]) if (r.is_number_integer()) rulers_.push_back(r.get<int>()); }
-        if (st.contains("word_wrap") && st["word_wrap"].is_boolean()) { wordWrap_ = st["word_wrap"].get<bool>(); visualLines_.clear(); }
+        if (st.contains("word_wrap") && st["word_wrap"].is_boolean()) { wordWrap_ = st["word_wrap"].get<bool>(); }
     }
     projectFile_ = path;
     pushRecentProject(path);
@@ -457,5 +457,5 @@ void Application::applySyntaxSettings() {
     syntax_->setTabSize(tabSize_);
     syntax_->setUseTabs(useTabs_);
     maxLineWidthDirty_ = true;
-    visualLines_.clear();
+   
 }

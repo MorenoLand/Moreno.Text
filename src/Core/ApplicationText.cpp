@@ -58,7 +58,7 @@ void Application::setRuler(int column) {
 void Application::setWrapColumn(int column) {
     wrapColumn_ = column;
     if (column > 0) wordWrap_ = true;
-    visualLines_.clear();
+   
     auto& settings = SettingsManager::instance();
     settings.set("wrap_width", column);
     settings.save();

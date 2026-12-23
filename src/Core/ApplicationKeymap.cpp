@@ -183,6 +183,74 @@ void Application::registerCommandHandlers() {
     plain("next_modification", [this] { nextModification(); });
     plain("prev_modification", [this] { previousModification(); });
     plain("revert_hunk", [this] { revertHunk(); });
+    plain("revert_modification", [this] { revertHunk(); });
+    withArgs("toggle_inline_diff", [=](const json& a) { toggleInlineDiff(flag(a, "prefer_hide", false)); });
+    plain("diff_changes", [this] { diffWithSaved(); });
+    plain("rot13", [this] { rot13Selection(); });
+    plain("encode_html_entities", [this] { encodeHtmlSelection(); });
+    plain("arithmetic", [this] { evaluateSelection(); });
+    plain("trim_trailing_white_space", [this] { trimTrailingWhitespace(); });
+    plain("expand_tabs", [this] { convertIndentationMenu(true); });
+    plain("unexpand_tabs", [this] { convertIndentationMenu(false); });
+    plain("detect_indentation", [this] { detectIndentation(); });
+    plain("open_context_url", [this] { openLinkAtCursor(); });
+    plain("open_terminal", [this] { openTerminalHere(); });
+    plain("open_in_browser", [this] { openInBrowser(); });
+    plain("open_dir", [this] { openContainingFolder(); });
+    plain("copy_path", [this] { SDL_SetClipboardText(openFilePath_.c_str()); });
+    plain("rename_file", [this] { renameCurrentFile(); });
+    plain("exit", [this] { quit(); });
+    plain("toggle_vi_mode", [this] { toggleViMode(); });
+    plain("prompt_open", [this] { openFileDialog(); });
+    plain("prompt_add_folder", [this] { addFolderDialog(); });
+    plain("clear_recent_files", [this] { clearRecentFiles(); });
+    plain("close_unmodified", [this] { saveCurrentTab(); for (size_t i = tabs_.size(); i-- > 0;) if (!tabs_[i].dirty) closeTab(i); });
+    plain("toggle_overwrite", [this] { overwrite_ = !overwrite_; });
+    plain("next_field", [this] { advanceSnippet(true); });
+    plain("prev_field", [this] { advanceSnippet(false); });
+    plain("view_resource", [this] { openPackageFilePicker(); });
+    plain("edit_settings", [this] { openSettingsSplit(); });
+    plain("show_about_window", [this] { showAbout(); });
+    plain("commit_completion", [this] { if (acActive_) acceptAutocomplete(); });
+    plain("hide_auto_complete", [this] { acActive_ = false; });
+    plain("hide_overlay", [this] { goto_.active = false; commandPalette_.active = false; });
+    plain("hide_panel", [this] { find_.active = false; consoleOpen_ = false; });
+    plain("hide_popup", [this] { pluginPopup_.active = false; });
+    plain("toggle_case_sensitive", [this] { find_.caseSensitive = !find_.caseSensitive; findAllMatches(); });
+    plain("toggle_regex", [this] { find_.regex = !find_.regex; findAllMatches(); });
+    plain("toggle_whole_word", [this] { find_.wholeWord = !find_.wholeWord; findAllMatches(); });
+    plain("toggle_preserve_case", [this] { find_.preserveCase = !find_.preserveCase; });
+    plain("replace_all", [this] { doReplaceAll(); });
+    withArgs("convert_ident_case", [=](const json& a) {
+        std::string to = text(a, "case", "snake");
+        convertIdentifierCase(to == "camel" ? 0 : to == "pascal" ? 1 : to == "kebab" ? 3 : 2);
+    });
+    withArgs("permute_selection", [=](const json& a) {
+        std::string how = text(a, "operation", "reverse");
+        permuteSelections(how == "unique" ? 3 : how == "shuffle" ? 4 : 2);
+    });
+    withArgs("set_line_ending", [=](const json& a) {
+        std::string type = text(a, "type", "unix");
+        if (type == "cr") useMacLineEndings(); else convertLineEndings(type == "windows");
+    });
+    withArgs("set_encoding", [=](const json& a) { saveWithEncoding(text(a, "encoding", "UTF-8")); });
+    withArgs("reopen", [=](const json& a) { reopenWithEncoding(text(a, "encoding", "UTF-8")); });
+    withArgs("set_max_columns", [=](const json& a) { setMaxColumns(static_cast<size_t>(std::max(1, integer(a, "columns", 1)))); });
+    withArgs("set_setting", [=](const json& a) {
+        std::string setting = text(a, "setting", "");
+        if (setting.empty() || !a.contains("value")) return;
+        SettingsManager::instance().set(setting, a["value"]);
+        SettingsManager::instance().save();
+        applyLiveSettings();
+    });
+    withArgs("open_url", [=](const json& a) { std::string url = text(a, "url", ""); if (url.rfind("http", 0) == 0) SDL_OpenURL(url.c_str()); });
+    withArgs("open_recent_file", [=](const json& a) { openRecentFile(static_cast<size_t>(std::max(0, integer(a, "index", 0)))); });
+    withArgs("select_bookmark", [=](const json& a) {
+        size_t index = static_cast<size_t>(std::max(0, integer(a, "index", 0)));
+        if (index >= bookmarks_.size()) return;
+        selections_.clear(); selections_.emplace_back(lineStartForLine(static_cast<size_t>(*std::next(bookmarks_.begin(), static_cast<std::ptrdiff_t>(index)))));
+        ensureCursorVisible();
+    });
     withArgs("toggle_setting", [=](const json& a) {
         std::string setting = text(a, "setting", "");
         if (setting == "spell_check") { toggleSpellCheck(); return; }

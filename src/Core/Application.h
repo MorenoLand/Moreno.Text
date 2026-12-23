@@ -15,6 +15,8 @@
 #include <mutex>
 #include <set>
 #include <memory>
+#include <string_view>
+#include <tuple>
 #include "Plugin/PluginHost.h"
 #include "Platform/FileAssociations.h"
 #include "Core/ExcludeRules.h"
@@ -148,6 +150,8 @@ struct TabBuffer {
     std::vector<UndoStep> undoStack, redoStack;
     size_t savedHash = 0;
     std::set<std::pair<int,int>> foldedRegions;
+    std::set<int> bookmarks;
+    std::set<size_t> inlineDiffOpen;
     bool dirty = false;
     bool binaryView = false;
     uintmax_t binaryFileSize = 0;
@@ -230,7 +234,7 @@ public:
     void toggleConsole();
     void toggleFullscreen();
     void toggleMinimap() { minimapVisible_ = !minimapVisible_; }
-    void toggleWordWrap() { wordWrap_ = !wordWrap_; visualLines_.clear(); }
+    void toggleWordWrap() { wordWrap_ = !wordWrap_; scrollX_ = 0.f; }
     void toggleMaximize();
     void toggleBoldText();
     void openSettingsFile();
@@ -429,6 +433,45 @@ public:
     void previousModification();
     void revertHunk();
     void revertAllModifications();
+    void toggleInlineDiff(bool preferHide = false);
+    void diffWithSaved();
+    void showDiff(const std::string& oldName, const std::string& oldText, const std::string& newName, const std::string& newText);
+    void replaceRanges(const std::vector<std::pair<SelRange, std::string>>& changes);
+    void replaceSelections(const std::function<std::string(const std::string&)>& change);
+    void rot13Selection();
+    void encodeHtmlSelection();
+    void evaluateSelection();
+    void trimTrailingWhitespace();
+    std::string linkAt(size_t pos) const;
+    void openLinkAtCursor();
+    void openTerminalIn(const std::string& dir);
+    void openTerminalHere();
+    void openInBrowser();
+    void openContainingFolder();
+    void renameCurrentFile();
+    enum class ViMode { Normal, Insert, Visual, VisualLine };
+    struct ViMotion { size_t from = 0, to = 0; bool lines = false, inclusive = false, object = false, jump = false, keepX = false; };
+    void loadViSetting();
+    void toggleViMode();
+    bool handleViEvent(const SDL_Event& e);
+    bool viCommanding() const;
+    const char* viModeName() const;
+    void viRun();
+    int viReadMotion(const std::string& keys, size_t& i, int count, bool forOperator, size_t pos, ViMotion& m);
+    void viOperate(const std::string& op, char reg, size_t a, size_t b, bool lines);
+    void viPaste(char reg, bool afterCaret, int count);
+    void viPlace(size_t pos);
+    void viEnterInsert(size_t pos);
+    void viLeave();
+    void viStore(char reg, const std::string& text, bool lines);
+    void viColon(const std::string& command);
+    bool viOn_ = false, viRepeating_ = false;
+    ViMode viMode_ = ViMode::Normal;
+    std::string viKeys_, viChange_, viInserted_;
+    char viFind_ = '\0', viFindChar_ = '\0';
+    size_t viAnchor_ = 0, viCursor_ = 0, viInsertAt_ = 0;
+    std::map<char, std::pair<std::string, bool>> viRegisters_;
+    std::map<std::pair<size_t, char>, size_t> viMarks_;
     void openProject();
     void openProjectFile(const std::string& path);
     void saveProjectAs();
@@ -554,9 +597,19 @@ private:
     void updatePackageFileResults(const std::string& pattern);
     void refreshDiffHunks(bool force);
     void drawModificationMarkers(float gutterRight, float textOriginY, float lineStep, float top, float bottom);
+    bool inlineDiffShown(const DiffHunk& hunk) const;
+    bool hunkHolds(const DiffHunk& hunk, size_t line) const;
     std::vector<DiffHunk> diffHunks_;
     std::vector<std::string> diffOldLines_;
-    uint32_t diffComputedAt_ = 0;
+    std::set<size_t> inlineDiffOpen_;   // changes shown in the text, by their first line in the text compared against
+    uint32_t diffComputedAt_ = 0, diffVersion_ = 0;
+    std::string diffKey_;               // what diffHunks_ was computed for
+    // The text changes are measured against: the version git has staged, or the file as last saved outside a repository.
+    struct DiffBase { std::string path, text; bool tracked = false; uint32_t version = 0; };
+    std::shared_ptr<const DiffBase> diffBase_;
+    std::mutex diffBaseMutex_;
+    std::atomic<bool> diffBaseBusy_{false}, diffBaseStale_{true};
+    void requestDiffBase();
     void updateEncodingResults(const std::string& query);
     void updateProjectResults(const std::string& pattern);
     std::string encodeForSave(const std::string& path, const std::string& utf8) const;
@@ -625,7 +678,8 @@ private:
     void update();
     void render();
     void updateTitle();
-    void invalidateLineIndex() const { lineIndexDirty_ = true; }
+    void invalidateLineIndex() const { lineIndexDirty_ = true; ++textVersion_; }
+    mutable uint64_t textVersion_ = 1;
     void rebuildLineIndex() const;
     size_t lineStart(size_t pos) const;
     size_t lineEnd(size_t pos) const;
@@ -718,7 +772,6 @@ private:
     bool dragTextPending_ = false, dragTextActive_ = false;
     size_t dragSelA_ = 0, dragSelB_ = 0;
     int dragStartX_ = 0, dragStartY_ = 0;
-    size_t textPosAtMouse(float mx, float my);
     void moveActiveTab(int delta);
     void autoScrollSelectionDrag();
     int clickUnit_ = 1;
@@ -742,7 +795,7 @@ private:
     bool autoScrollActive_ = false;
     bool columnDragging_ = false, columnMoved_ = false;
     float columnStartX_ = 0.f, columnStartY_ = 0.f;
-    size_t columnStartLine_ = 0;
+    size_t columnStartRow_ = 0;
     bool handleMiddleColumnSelect(const SDL_Event& e);
     size_t textOffsetAt(float x, float y, int& zone);
     int hoverLastX_ = -1, hoverLastY_ = -1;
@@ -862,9 +915,33 @@ private:
     float tabDragOffsetX_ = 0.f;
     // word wrap
     bool wordWrap_ = false;
-    struct VisualLine { int bufferLine; int startCol; int endCol; };
-    std::vector<VisualLine> visualLines_;
-    void buildVisualLineMap(float editorWidth, float gutterWidth);
+    // screen rows (see ApplicationRows.cpp): one line can take several, or none while it is folded away
+    struct TextRow { size_t line = 0, start = 0, end = 0; float indent = 0.f; bool first = true, last = true; int removed = -1; };   // removed: index into diffOldLines_
+    struct EditorArea { float left = 0, top = 0, right = 0, bottom = 0, textX = 0, originY = 0; };   // the active pane; originY is where the first row starts
+    using RowKey = std::tuple<size_t, uint64_t, size_t, float, float, std::set<std::pair<int,int>>, std::set<size_t>, uint32_t>;
+    std::vector<TextRow> rows_;   // empty while every line is exactly one row
+    std::vector<size_t> rowOfLine_;
+    RowKey rowsKey_{};
+    std::string marksText_;       // the text foldedRegions_ and bookmarks_ were last matched to
+    size_t marksTab_ = std::string::npos;
+    uint64_t marksVersion_ = 0;
+    static std::vector<size_t> wrapBreaks(std::string_view line, float width, float& indent);
+    EditorArea editorArea();
+    float wrapWidth();
+    void trackLineMarks();
+    void syncRows();
+    size_t rowCount() const;
+    TextRow rowAt(size_t index) const;
+    size_t rowOfLine(size_t line) const;
+    size_t rowOfPos(size_t pos) const;
+    float xInRow(const TextRow& row, size_t pos) const;
+    size_t posInRow(const TextRow& row, float x) const;
+    size_t rowAtY(float y);
+    size_t posAtPoint(float x, float y);
+    size_t stepRows(size_t pos, long delta, float& x);
+    size_t skipFold(size_t pos, bool forward) const;
+    std::pair<float, float> foldPill(const TextRow& row) const;
+    float maxScrollY();
     // box/column selection
     bool boxSelActive_ = false;
     int boxSelStartLine_ = 0, boxSelStartCol_ = 0;

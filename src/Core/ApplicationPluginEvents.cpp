@@ -404,10 +404,10 @@ void Application::drawPluginPhantoms(float drawTextX, float textOriginY, float l
         if (phantom.offset > textBuffer.size() || phantom.text.empty()) continue;
         size_t line = lineOfPos(phantom.offset);
         if (line < firstLine || line > lastLine || isFolded(line)) continue;
-        float y = textOriginY + line * lineStep - scrollY_;
+        const size_t end = lineEnd(phantom.offset), row = rowOfPos(end);
+        float y = textOriginY + row * lineStep - scrollY_;
         if (y + lineStep < top || y > bottom) continue;
-        size_t ls = lineStartForLine(line), le = lineEnd(ls);
-        float x = drawTextX + fontAtlas().measureText(std::string_view(textBuffer.data() + ls, le - ls)) + 3.f * fontAtlas().measureText(" ");
+        float x = drawTextX + xInRow(rowAt(row), end) + 3.f * fontAtlas().measureText(" ");
         std::string text = oneLine(phantom.text, 160);
         fontAtlas().drawTextItalic(text, x, y, 1.f, 0.55f, 0.72f, 0.95f, 0.9f);
         (void)clipLeft; (void)clipRight;
@@ -425,7 +425,7 @@ void Application::drawPluginGutterIcons(float gutterRight, float textOriginY, fl
             if (range.first > textBuffer.size()) continue;
             size_t line = lineOfPos(range.first);
             if (line < firstLine || line > lastLine) continue;
-            float y = textOriginY + line * lineStep - scrollY_;
+            float y = textOriginY + rowOfLine(line) * lineStep - scrollY_;
             if (y + lineStep < top || y > bottom) continue;
             float cy = y + lineStep / 2.f, r = std::max(2.5f, lineStep * 0.2f), cx = gutterRight - 8.f;
             bool square = set.icon == "bookmark" || set.icon == "square";
@@ -516,18 +516,17 @@ void Application::drawPluginPopup(float drawTextX, float textOriginY, float line
     if (!pluginPopup_.active) return;
     if (pluginPopup_.key != pluginEventKey(activeTab_) || SDL_GetTicks() - pluginPopup_.shownAt > 15000) { pluginPopup_.active = false; return; }
     size_t offset = std::min(pluginPopup_.offset, textBuffer.size());
-    size_t line = lineOfPos(offset);
-    size_t ls = lineStartForLine(line);
-    float x = drawTextX + fontAtlas().measureText(std::string_view(textBuffer.data() + ls, offset - ls));
-    float y = textOriginY + line * lineStep - scrollY_ + lineStep;
+    const size_t row = rowOfPos(offset);
+    float x = drawTextX + xInRow(rowAt(row), offset);
+    float y = textOriginY + row * lineStep - scrollY_ + lineStep;
     float w = 40.f;
     for (auto& l : pluginPopup_.lines) w = std::max(w, fontAtlas().measureText(oneLine(l, 120)) + 20.f);
     float h = static_cast<float>(pluginPopup_.lines.size()) * lineStep + 12.f;
     bool besideList = pluginPopup_.forCompletion && acActive_ && !acItems_.empty() && !selections_.empty();
     if (besideList) {   // documentation for the highlighted completion: right of the list, or left when there is no room
-        size_t cur = std::min(selections_[0].cursor, textBuffer.size()), cls = lineStart(cur);
-        float listX = drawTextX + fontAtlas().measureText(std::string_view(textBuffer.data() + cls, cur - cls));
-        float listY = textOriginY + lineOfPos(cur) * lineStep - scrollY_ + fontAtlas().ascent() - fontAtlas().descent() + 4.f;
+        const size_t cur = std::min(selections_[0].cursor, textBuffer.size()), caretRow = rowOfPos(cur);
+        float listX = drawTextX + xInRow(rowAt(caretRow), cur);
+        float listY = textOriginY + caretRow * lineStep - scrollY_ + fontAtlas().ascent() - fontAtlas().descent() + 4.f;
         float listW = acListWidth();
         x = listX + listW + 4.f; y = listY;
         if (x + w > fww - 8.f) x = listX - w - 4.f >= 8.f ? listX - w - 4.f : std::max(8.f, fww - w - 8.f);

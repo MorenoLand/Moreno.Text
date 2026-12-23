@@ -14,4 +14,6 @@ namespace GitStatus {
     void parse(const std::string& root, const std::string& porcelain, Map& out);
     // Runs git for the repository around `dir` (nothing is added when there is none).
     void collect(const std::string& dir, Map& out);
+    // The staged (or, with `head`, last committed) text of the file at `path`. False when git does not track it.
+    bool fileText(const std::string& path, bool head, std::string& text);
 }

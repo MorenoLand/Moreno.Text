@@ -35,6 +35,7 @@ public:
         setDefault("tab_size", 2);
         setDefault("translate_tabs_to_spaces", true);
         setDefault("word_wrap", false);
+        setDefault("vi_mode", false);
         setDefault("highlight_line", true);
         setDefault("line_numbers", true);
         setDefault("scroll_past_end", true);

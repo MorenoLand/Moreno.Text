@@ -92,15 +92,14 @@ const std::string& Application::editorFontPath() {
 bool Application::loadEditorFont(int size) {
     const std::string& path = editorFontPath();
     if (path.empty()) return false;
-    const size_t line = selections_.empty() ? 0 : lineOfPos(selections_[0].cursor);
-    const float offset = line * fontAtlas().lineHeight() - scrollY_;
+    const float topRow = scrollY_ / std::max(1.f, fontAtlas().lineHeight());
     fontAtlas().destroy();
     if (!fontAtlas().init(path, size, backingScale(), fontBold_)) return false;
     fontSize_ = size;
     boldAtlasSize_ = 0;
-    scrollY_ = std::max(0.f, line * fontAtlas().lineHeight() - offset);
+    scrollY_ = topRow * fontAtlas().lineHeight();
     maxLineWidthDirty_ = true;
-    visualLines_.clear();
+   
     return true;
 }
 

@@ -180,24 +180,22 @@ void Application::expandSelectionToTag() {
 
 void Application::drawEditorHighlights(float drawTextX, float textOriginY, float lineStep, float top, float bottom, size_t firstLine, size_t lastLine,
                                        float gutterRight, float editorRight) {
-    if (wordWrap_ || binaryView_ || selections_.empty()) return;
+    if (binaryView_ || selections_.empty()) return;
     auto box = [&](size_t from, size_t to, float r, float g, float b, float a, int mode) {
         if (to <= from || to > textBuffer.size()) return;
-        size_t line = lineOfPos(from);
-        if (line < firstLine || line > lastLine || isFolded(line)) return;
-        size_t ls = lineStartForLine(line);
-        if (from < ls) return;
-        float y0 = textOriginY + line * lineStep - scrollY_;
-        if (y0 + lineStep < top || y0 > bottom) return;
-        float x0 = drawTextX + fontAtlas().measureText(std::string_view(textBuffer.data() + ls, from - ls));
-        float x1 = drawTextX + fontAtlas().measureText(std::string_view(textBuffer.data() + ls, std::min(to, lineEnd(ls)) - ls));
-        x0 = std::max(x0, gutterRight); x1 = std::min(x1, editorRight);
-        if (x1 <= x0) return;
         auto& v = solidVerts_;
         auto rect = [&](float ax, float ay, float bx, float by) { v.insert(v.end(), {ax,ay,0,0,r,g,b,a, ax,by,0,0,r,g,b,a, bx,by,0,0,r,g,b,a, ax,ay,0,0,r,g,b,a, bx,by,0,0,r,g,b,a, bx,ay,0,0,r,g,b,a}); };
-        if (mode == 1) { rect(x0, y0 + lineStep - 2.f, x1, y0 + lineStep); return; }
-        if (mode == 2) { rect(x0, y0 + 1.f, x1, y0 + 2.f); rect(x0, y0 + lineStep - 2.f, x1, y0 + lineStep - 1.f); rect(x0, y0 + 1.f, x0 + 1.f, y0 + lineStep - 1.f); rect(x1 - 1.f, y0 + 1.f, x1, y0 + lineStep - 1.f); return; }
-        rect(x0, y0 + 1.f, x1, y0 + lineStep - 1.f);
+        for (size_t index = rowOfPos(from), count = rowCount(); index < count; ++index) {
+            const TextRow row = rowAt(index);
+            const float y0 = textOriginY + static_cast<float>(index) * lineStep - scrollY_;
+            if (row.start >= to || y0 > bottom) break;
+            if (row.removed >= 0 || y0 + lineStep < top || row.line < firstLine || row.line > lastLine || isFolded(lineOfPos(from))) continue;
+            const float x0 = std::max(drawTextX + xInRow(row, from), gutterRight), x1 = std::min(drawTextX + xInRow(row, to), editorRight);
+            if (x1 <= x0) continue;
+            if (mode == 1) rect(x0, y0 + lineStep - 2.f, x1, y0 + lineStep);
+            else if (mode == 2) { rect(x0, y0 + 1.f, x1, y0 + 2.f); rect(x0, y0 + lineStep - 2.f, x1, y0 + lineStep - 1.f); rect(x0, y0 + 1.f, x0 + 1.f, y0 + lineStep - 1.f); rect(x1 - 1.f, y0 + 1.f, x1, y0 + lineStep - 1.f); }
+            else rect(x0, y0 + 1.f, x1, y0 + lineStep - 1.f);
+        }
     };
     size_t visibleStart = lineStartForLine(firstLine);
     size_t visibleEnd = lastLine + 1 < totalLines() ? lineStartForLine(lastLine + 1) : textBuffer.size();

@@ -108,6 +108,14 @@ int Application::runSnapshots(const std::string& folder) {
     revealInSidebar(); shoot("reveal");
     setLayoutColumns(2); shoot("split"); setLayoutColumns(1);
     minimapVisible_ = false; shoot("no_minimap"); minimapVisible_ = true;
+    toggleFold(lineOfPos(textBuffer.find("{\n"))); selections_[0] = SelRange(lineStartForLine(30), lineStartForLine(33) + 9); shoot("folded"); unfoldAll(); selections_[0] = SelRange(0);
+    refreshDiffHunks(true);
+    const std::string before = textBuffer;
+    textBuffer.erase(lineStartForLine(6), lineStartForLine(8) - lineStartForLine(6)); textBuffer.insert(lineStartForLine(12), "// a line that was not there before\n"); textBuffer.insert(lineStartForLine(16), "changed "); invalidateLineIndex(); syntaxDirty_ = true;
+    refreshDiffHunks(true); toggleInlineDiff(); shoot("inline_diff"); inlineDiffOpen_.clear(); textBuffer = before; invalidateLineIndex(); syntaxDirty_ = true;
+    minimapVisible_ = false; textBuffer.insert(lineStartForLine(3), "    // " + std::string("a long comment that keeps going so that it has to continue on more than one row of the window ") + "and then goes on for a while longer, past the edge again, to show that the later rows line up with the first\n");
+    invalidateLineIndex(); syntaxDirty_ = true; toggleWordWrap(); selections_[0] = SelRange(lineStartForLine(3) + 40, lineStartForLine(3) + 190); shoot("wrapped"); setLayoutColumns(2); shoot("wrapped_split"); setLayoutColumns(1); toggleWordWrap(); minimapVisible_ = true;
+    textBuffer = before; selections_[0] = SelRange(0); invalidateLineIndex(); syntaxDirty_ = true;
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glDeleteFramebuffers(1, &fbo); glDeleteTextures(1, &color);
     return 0;

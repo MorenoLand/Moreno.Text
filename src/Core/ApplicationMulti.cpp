@@ -121,16 +121,9 @@ void Application::moveAllCursors(int key, bool extend) {
             case SDLK_END: pos = le; break;
             case SDLK_UP:
             case SDLK_DOWN: {
-                size_t col = pos - ls;
-                if (key == SDLK_UP) {
-                    if (ls == 0) { pos = 0; break; }
-                    size_t prevStart = lineStart(ls - 1);
-                    pos = prevStart + std::min(col, (ls - 1) - prevStart);
-                } else {
-                    if (le >= textBuffer.size()) { pos = textBuffer.size(); break; }
-                    size_t nextStart = le + 1, nextEnd = lineEnd(nextStart);
-                    pos = nextStart + std::min(col, nextEnd - nextStart);
-                }
+                float x = -1.f;
+                const size_t to = stepRows(pos, key == SDLK_UP ? -1 : 1, x);
+                pos = to != pos ? to : key == SDLK_UP ? 0 : textBuffer.size();
                 break;
             }
             default: break;

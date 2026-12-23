@@ -150,12 +150,7 @@ void Application::sidebarContextAction(int action, const SidebarNode& node) {
             break;
         }
         case 3:  // Open Terminal Here
-#ifdef _WIN32
-        {
-            std::string args = "/K cd /d \"" + dir + "\"";
-            ShellExecuteA(nullptr, "open", "cmd.exe", args.c_str(), dir.c_str(), SW_SHOWNORMAL);
-        }
-#endif
+            openTerminalIn(dir);
             break;
         case 9:  // Find in Folder
             findScopeDir_ = dir;

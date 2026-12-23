@@ -163,15 +163,6 @@ void Application::yank() {
     insertText(killRing_);
 }
 
-void Application::showAtCenter() {
-    if (selections_.empty() || wordWrap_) return;
-    int ww = 0, wh = 0;
-    SDL_GetWindowSize(window_, &ww, &wh);
-    float lineStep = fontAtlas().lineHeight();
-    float viewH = static_cast<float>(wh) - titlebar_->height() - tabBarH_ - statusbar_->height();
-    scrollY_ = std::max(0.f, lineOfPos(selections_[0].cursor) * lineStep - viewH * 0.5f + lineStep * 0.5f);
-}
-
 void Application::wrapParagraph(size_t width) {
     if (largeFileGuarded_ || binaryView_ || selections_.empty()) return;
     size_t a, b;

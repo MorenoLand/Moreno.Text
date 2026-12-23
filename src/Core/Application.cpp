@@ -171,24 +171,6 @@ static size_t subwordLeft(std::string_view t, size_t pos) {
     return std::min(j, pos - 1);
 }
 
-static size_t byteOffsetForRenderedX(FontAtlas& font, std::string_view line, float x) {
-    if (line.empty() || x <= 0.f) return 0;
-    float fullWidth = font.measureText(line);
-    if (x >= fullWidth) return line.size();
-
-    float pen = 0.f;
-    size_t prev = 0;
-    for (size_t i = 0; i < line.size();) {
-        size_t next = nextUtf8Boundary(line, i);
-        float adv = font.measureText(line.substr(i, next - i));
-        if (x < pen + adv * 0.5f) return prev;
-        pen += adv;
-        prev = next;
-        i = next;
-    }
-    return line.size();
-}
-
 #ifdef _WIN32
 static constexpr UINT MorenoTabDropReadyMessage = WM_APP + 0x241;
 static constexpr UINT MorenoTabDropPreviewMessage = WM_APP + 0x242;
@@ -1032,6 +1014,7 @@ bool Application::loadSession() {
                     tab.selections.emplace_back(cur); tab.selections[0].anchor = anc;
                     if (item.contains("folds") && item["folds"].is_array())
                         for (auto& r : item["folds"]) if (r.is_array() && r.size() == 2) tab.foldedRegions.insert({r[0].get<int>(), r[1].get<int>()});
+                    if (item.contains("bookmarks") && item["bookmarks"].is_array()) for (auto& line : item["bookmarks"]) if (line.is_number_integer()) tab.bookmarks.insert(line.get<int>());
                     tab.savedHash = std::hash<std::string>{}(tab.text);
                     readUndoStore(tab, path.empty() ? (fs::path(paths_.localDir) / "hot" / (hotName + ".undo")).string() : undoStoreFile(path));
                     tabs_.push_back(std::move(tab));
@@ -1077,6 +1060,7 @@ bool Application::loadSession() {
             tab.selections[0].anchor = std::min<size_t>(item.value("anchor", cursor), tab.text.size());
             if (item.contains("folds") && item["folds"].is_array())
                 for (auto& r : item["folds"]) if (r.is_array() && r.size() == 2) tab.foldedRegions.insert({r[0].get<int>(), r[1].get<int>()});
+            if (item.contains("bookmarks") && item["bookmarks"].is_array()) for (auto& line : item["bookmarks"]) if (line.is_number_integer()) tab.bookmarks.insert(line.get<int>());
             tab.savedHash = std::hash<std::string>{}(tab.text);
             if (!tab.binaryView && !tab.largeFileGuarded) readUndoStore(tab, undoStoreFile(path));
             tabs_.push_back(std::move(tab));
@@ -1127,6 +1111,7 @@ void Application::saveSession(bool keepHot) {
                 item["folds"] = nlohmann::json::array();
                 for (auto& r : tab.foldedRegions) item["folds"].push_back({r.first, r.second});
             }
+            if (!tab.bookmarks.empty()) item["bookmarks"] = tab.bookmarks;
             if (wantsHot) {
                 std::string hotName = "tab" + std::to_string(data["tabs"].size()) + ".txt";
                 std::ofstream hf(hotDir / hotName, std::ios::binary);
@@ -1333,57 +1318,6 @@ void Application::pasteClipboard(bool andIndent) {
     insertText(text);
 }
 
-void Application::ensureCursorVisible() {
-    size_t curLine = lineOfPos(selections_[0].cursor);
-    int ww, wh; SDL_GetWindowSize(window_, &ww, &wh);
-    float tbH = titlebar_->height() + tabBarH_;
-    float lineStep = fontAtlas().lineHeight();
-    float textOriginY = tbH + fontAtlas().ascent() + 5.0f;
-    float sbH = statusbar_->height();
-    float findPanelH = findBarHeight();
-    float sidebarOffset = sidebarVisible_ ? sidebarWidth_ : 0.f;
-    size_t groupCount = std::max<size_t>(1, editorGroups_.size());
-    float groupAreaW = std::max(1.f, (float)ww - sidebarOffset);
-    size_t gridCols = 1, gridRows = 1;
-    layoutGrid(groupCount, gridCols, gridRows);
-    float groupW = gridCols > 1 ? groupAreaW / (float)gridCols : groupAreaW;
-    {   // rows: this pane's top and bottom, not the window's
-        PaneRect pane = paneRectFor(std::min(activeGroup_, groupCount - 1), groupCount, sidebarOffset, (float)ww, tbH, (float)wh - sbH);
-        float realBottom = (float)wh - sbH;
-        tbH = pane.t; sbH = (float)wh - pane.b;
-        textOriginY = tbH + fontAtlas().ascent() + 5.0f;
-        if (pane.b < realBottom - 0.5f) findPanelH = 0.f;
-    }
-    bool drawMinimap = minimapVisible_ && groupW > 260.f;
-    float mmW = drawMinimap ? std::min(minimap_->width(), std::max(0.f, groupW * 0.18f)) : 0.f;
-    float editorLeft = sidebarOffset + gutter_->width() + 8.f;
-    float editorRight = sidebarOffset + groupW - mmW - (drawMinimap ? 0.f : 10.f);
-    float editorW = editorRight - editorLeft;
-    computeMaxLineWidth();
-    float hScrollbarH = (!wordWrap_ && editorW > 0.f && maxLineWidth_ > editorW) ? 12.f : 0.f;
-    float visibleBottom = (float)wh - sbH - findPanelH - hScrollbarH;
-    if (!wordWrap_ && editorW > 0.f) {
-        size_t ls = lineStartForLine(curLine), cur = std::min(selections_[0].cursor, textBuffer.size());
-        float cx = cur > ls ? fontAtlas().measureText(std::string_view(textBuffer.data() + ls, cur - ls)) : 0.f;
-        float pad = 24.f;
-        if (cx < scrollX_ + pad) scrollX_ = std::max(0.f, cx - pad * 3.f);
-        else if (cx > scrollX_ + editorW - pad) scrollX_ = cx - editorW + pad * 3.f;
-        float maxScrollX = std::max(0.f, maxLineWidth_ - editorW);
-        if (scrollX_ > maxScrollX) scrollX_ = maxScrollX;
-        if (scrollX_ < 0.f) scrollX_ = 0.f;
-    }
-    float cursorY = textOriginY + curLine * lineStep - scrollY_;
-    float ctxPad = std::min((float)scrollContextLines_ * lineStep, std::max(0.f, (visibleBottom - textOriginY) / 2.f - lineStep));
-    if (cursorY - ctxPad < textOriginY) scrollY_ -= (textOriginY - (cursorY - ctxPad));
-    else if (cursorY + lineStep + ctxPad > visibleBottom) scrollY_ += (cursorY + lineStep + ctxPad - visibleBottom);
-    float viewH = std::max(1.f, visibleBottom - textOriginY);
-    float contentH = (float)totalLines() * lineStep;
-    float scrollPad = scrollPastEnd_ ? lineStep * 5.f : 0.f;
-    float maxScroll = contentH + scrollPad > viewH ? contentH + scrollPad - viewH : 0.f;
-    if (scrollY_ > maxScroll) scrollY_ = maxScroll;
-    if (scrollY_ < 0) scrollY_ = 0;
-}
-
 void Application::loadCaretSettings() {
     auto& settings = SettingsManager::instance();
     caretStyle_ = settings.get<std::string>("caret_style", "smooth");
@@ -1395,6 +1329,7 @@ void Application::loadCaretSettings() {
     fadeFold_ = settings.get<bool>("fade_fold_buttons", true);
     autoCompleteOn_ = settings.get<bool>("auto_complete", true);
     acDelayMs_ = std::max(0, settings.get<int>("auto_complete_delay", 0));
+    loadViSetting();
     fontAtlas().setLinePadding(static_cast<float>(settings.get<int>("line_padding_top", 0) + settings.get<int>("line_padding_bottom", 0)));
     copyEmpty_ = settings.get<bool>("copy_with_empty_selection", true);
     moveToLimit_ = settings.get<bool>("move_to_limit_on_up_down", false);
@@ -1412,14 +1347,13 @@ void Application::autoScrollSelectionDrag() {
     float dy = my < top ? my - top : (my > bottom ? my - bottom : 0.f);
     float dx = mx < left ? mx - left : (mx > right ? mx - right : 0.f);
     if (dy == 0.f && dx == 0.f) return;
-    float lineStep = fontAtlas().lineHeight();
-    float maxY = std::max(0.f, (float)totalLines() * lineStep - (bottom - top) + (scrollPastEnd_ ? lineStep * 5.f : 0.f));
+    float maxY = maxScrollY();
     scrollY_ = std::clamp(scrollY_ + dy * 0.25f, 0.f, maxY);
     if (!wordWrap_) {
         computeMaxLineWidth();
         scrollX_ = std::clamp(scrollX_ + dx * 0.25f, 0.f, std::max(0.f, maxLineWidth_ - (right - left)));
     }
-    size_t pos = textPosAtMouse(std::clamp(mx, left, right - 1.f), std::clamp(my, top, bottom - 1.f));
+    size_t pos = posAtPoint(std::clamp(mx, left, right - 1.f), std::clamp(my, top, bottom - 1.f));
     if (clickUnit_ == 1) selections_[0].cursor = pos;
     else if (pos < clickLo_) { selections_[0].anchor = clickHi_; selections_[0].cursor = pos; }
     else { selections_[0].anchor = clickLo_; selections_[0].cursor = std::max(pos, clickHi_); }
@@ -1435,18 +1369,6 @@ void Application::moveActiveTab(int delta) {
     selectedTabs_.clear();
     activeTab_ = b;
     tabScrollEnsured_ = (size_t)-1;   // scroll the strip to the tab's new place
-}
-
-size_t Application::textPosAtMouse(float mx, float my) {
-    int ww, wh; SDL_GetWindowSize(window_, &ww, &wh);
-    float tbH = titlebar_->height() + tabBarH_;
-    float textX = (sidebarVisible_ ? sidebarWidth_ : 0.f) + gutter_->width() + 8.f;
-    float lineStep = fontAtlas().lineHeight();
-    float clickY = my + scrollY_ - (tbH + fontAtlas().ascent() + 5.0f);
-    size_t line = clickY > 0.f ? (size_t)std::floor(clickY / lineStep) : 0;
-    if (line >= totalLines()) line = totalLines() - 1;
-    size_t ls = lineStartForLine(line), le = lineEnd(ls);
-    return ls + byteOffsetForRenderedX(fontAtlas(), std::string_view(textBuffer.data() + ls, le - ls), mx - textX + scrollX_);
 }
 
 void Application::findAllMatches() {
@@ -1594,6 +1516,7 @@ void Application::detectSyntax() {
 
 void Application::refreshGitStatus() {
     std::vector<std::string> roots = projectRoots();
+    diffBaseStale_ = true;
     if (roots.empty() || gitStatusBusy_.exchange(true)) return;
     gitStatusAt_ = SDL_GetTicks() ? SDL_GetTicks() : 1;
     std::thread([this, roots] {
@@ -1715,7 +1638,7 @@ void Application::openFile(const std::string& path, bool preview) {
     invalidateLineIndex();
     largeFileGuarded_ = tabs_[activeTab_].largeFileGuarded; largeFileSize_ = tabs_[activeTab_].largeFileSize; largeFileTotalLines_ = tabs_[activeTab_].largeFileTotalLines; largeFileWindowFirstLine_ = tabs_[activeTab_].largeFileWindowFirstLine; largeFileWindowStartByte_ = tabs_[activeTab_].largeFileWindowStartByte; largeFileWindowEndByte_ = tabs_[activeTab_].largeFileWindowEndByte; largeFileBuffer_ = tabs_[activeTab_].largeFileBuffer;
     dirty_ = false; binaryView_ = binaryView; selections_.clear(); selections_.emplace_back(0);
-    scrollY_ = 0; scrollX_ = 0; maxLineWidthDirty_ = true; undoStack_.clear(); redoStack_.clear(); foldedRegions_.clear(); markSaved(); if (!preview) restoreUndoFor(absPath); detectSyntax(); updateGitBranch();
+    scrollY_ = 0; scrollX_ = 0; maxLineWidthDirty_ = true; undoStack_.clear(); redoStack_.clear(); foldedRegions_.clear(); bookmarks_.clear(); inlineDiffOpen_.clear(); marksTab_ = std::string::npos; markSaved(); if (!preview) restoreUndoFor(absPath); detectSyntax(); updateGitBranch();
     if (!preview) { rememberRecentFile(absPath); saveSession(); }
 }
 void Application::saveFile() {
@@ -1859,6 +1782,7 @@ void Application::newBuffer() {
     tabs_.push_back(std::move(tab)); activeTab_ = tabs_.size()-1;
     textBuffer.clear(); invalidateLineIndex(); openFilePath_.clear(); openFile_ = "untitled"; dirty_ = false; binaryView_ = false;
     selections_.clear(); selections_.emplace_back(0); scrollY_ = 0; scrollX_ = 0; largeFileGuarded_ = false; largeFileSize_ = 0; largeFileTotalLines_ = 0; largeFileWindowFirstLine_ = 0; largeFileWindowStartByte_ = 0; largeFileWindowEndByte_ = 0; largeFileBuffer_.reset(); maxLineWidthDirty_ = true; undoStack_.clear(); redoStack_.clear(); foldedRegions_.clear(); markSaved(); detectSyntax(); saveSession();
+    foldedRegions_.clear(); bookmarks_.clear(); inlineDiffOpen_.clear(); marksTab_ = std::string::npos;
 }
 
 void Application::toggleFullscreen() {
@@ -2333,6 +2257,7 @@ void Application::pushUndo() {
     redoStack_.clear();
 }
 void Application::markSaved() {
+    diffBaseStale_ = true;
     savedHash_ = std::hash<std::string>{}(textBuffer);
     if (activeTab_ < tabs_.size()) tabs_[activeTab_].savedHash = savedHash_;
 }
@@ -2593,7 +2518,7 @@ void Application::saveCurrentTab() {
     tab.text = textBuffer; tab.filePath = openFilePath_; tab.fileName = openFile_;
     tab.selections = selections_; tab.scrollY = scrollY_;
     tab.undoStack = undoStack_; tab.redoStack = redoStack_; tab.savedHash = savedHash_;  // snapshots are shared, so this copies pointers only
-    tab.foldedRegions = foldedRegions_; tab.dirty = dirty_; tab.binaryView = binaryView_; tab.binaryFileSize = binaryFileSize_; tab.binaryLoadedBytes = binaryLoadedBytes_; tab.largeFileGuarded = largeFileGuarded_; tab.largeFileSize = largeFileSize_; tab.largeFileTotalLines = largeFileTotalLines_; tab.largeFileWindowFirstLine = largeFileWindowFirstLine_; tab.largeFileWindowStartByte = largeFileWindowStartByte_; tab.largeFileWindowEndByte = largeFileWindowEndByte_; tab.largeFileBuffer = largeFileBuffer_; tab.desiredCursorX = desiredCursorX_;
+    tab.foldedRegions = foldedRegions_; tab.bookmarks = bookmarks_; tab.inlineDiffOpen = inlineDiffOpen_; tab.dirty = dirty_; tab.binaryView = binaryView_; tab.binaryFileSize = binaryFileSize_; tab.binaryLoadedBytes = binaryLoadedBytes_; tab.largeFileGuarded = largeFileGuarded_; tab.largeFileSize = largeFileSize_; tab.largeFileTotalLines = largeFileTotalLines_; tab.largeFileWindowFirstLine = largeFileWindowFirstLine_; tab.largeFileWindowStartByte = largeFileWindowStartByte_; tab.largeFileWindowEndByte = largeFileWindowEndByte_; tab.largeFileBuffer = largeFileBuffer_; tab.desiredCursorX = desiredCursorX_;
     if (activeGroup_ < editorGroups_.size()) editorGroups_[activeGroup_].tab = activeTab_;
 }
 
@@ -2603,7 +2528,7 @@ void Application::loadTab(size_t index) {
     textBuffer = tab.text; invalidateLineIndex(); openFilePath_ = tab.filePath; openFile_ = tab.fileName;
     selections_ = tab.selections; scrollY_ = tab.scrollY;
     undoStack_ = tab.undoStack; redoStack_ = tab.redoStack; savedHash_ = tab.savedHash;
-    foldedRegions_ = tab.foldedRegions; dirty_ = tab.dirty; binaryView_ = tab.binaryView; binaryFileSize_ = tab.binaryFileSize; binaryLoadedBytes_ = tab.binaryLoadedBytes; desiredCursorX_ = tab.desiredCursorX;
+    foldedRegions_ = tab.foldedRegions; bookmarks_ = tab.bookmarks; inlineDiffOpen_ = tab.inlineDiffOpen; marksTab_ = std::string::npos; dirty_ = tab.dirty; binaryView_ = tab.binaryView; binaryFileSize_ = tab.binaryFileSize; binaryLoadedBytes_ = tab.binaryLoadedBytes; desiredCursorX_ = tab.desiredCursorX;
     largeFileGuarded_ = tab.largeFileGuarded; largeFileSize_ = tab.largeFileSize; largeFileTotalLines_ = tab.largeFileTotalLines; largeFileWindowFirstLine_ = tab.largeFileWindowFirstLine; largeFileWindowStartByte_ = tab.largeFileWindowStartByte; largeFileWindowEndByte_ = tab.largeFileWindowEndByte; largeFileBuffer_ = tab.largeFileBuffer;
     activeTab_ = index; scrollX_ = 0; maxLineWidthDirty_ = true; detectSyntax(); updateGitBranch();
     if (activeGroup_ < editorGroups_.size()) editorGroups_[activeGroup_].tab = activeTab_;
@@ -3394,7 +3319,19 @@ static const ExtraPaletteCommand extraPaletteCommands[] = {
     {"Jump to Matching Bracket","Ctrl+M",[](Application& a){ a.jumpToMatchingBracket(); }},
     {"Next Modification","Ctrl+.",[](Application& a){ a.nextModification(); }},
     {"Previous Modification","Ctrl+,",[](Application& a){ a.previousModification(); }},
+    {"Toggle Inline Diff","Ctrl+K Ctrl+/",[](Application& a){ a.toggleInlineDiff(); }},
+    {"Compare with Saved","",[](Application& a){ a.diffWithSaved(); }},
     {"Revert Hunk","Ctrl+K Ctrl+Z",[](Application& a){ a.revertHunk(); }},
+    {"Convert Text: ROT13","",[](Application& a){ a.rot13Selection(); }},
+    {"Convert Text: Encode HTML Characters","",[](Application& a){ a.encodeHtmlSelection(); }},
+    {"Evaluate Sum","",[](Application& a){ a.evaluateSelection(); }},
+    {"Toggle Vi Mode","",[](Application& a){ a.toggleViMode(); }},
+    {"Trim Trailing Whitespace","",[](Application& a){ a.trimTrailingWhitespace(); }},
+    {"Open Link","",[](Application& a){ a.openLinkAtCursor(); }},
+    {"File: Open Containing Folder","",[](Application& a){ a.openContainingFolder(); }},
+    {"File: Open in Browser","",[](Application& a){ a.openInBrowser(); }},
+    {"File: Open Terminal Here","",[](Application& a){ a.openTerminalHere(); }},
+    {"File: Rename...","",[](Application& a){ a.renameCurrentFile(); }},
     {"Next File","Ctrl+PageDown",[](Application& a){ a.nextTab(); }},
     {"Previous File","Ctrl+PageUp",[](Application& a){ a.previousTab(); }},
     {"View: Toggle Tabs","",[](Application& a){ a.toggleTabs(); }},
@@ -4163,18 +4100,6 @@ void Application::ensureWordSel() {
     }
 }
 
-void Application::convertCaseUpper() {
-    ensureWordSel(); if (!selections_[0].hasSelection()) return;
-    pushUndo(); size_t a = selections_[0].min(), b = selections_[0].max();
-    for (size_t i = a; i < b; ++i) textBuffer[i] = (char)toupper((unsigned char)textBuffer[i]);
-    dirty_ = true;
-}
-void Application::convertCaseLower() {
-    ensureWordSel(); if (!selections_[0].hasSelection()) return;
-    pushUndo(); size_t a = selections_[0].min(), b = selections_[0].max();
-    for (size_t i = a; i < b; ++i) textBuffer[i] = (char)tolower((unsigned char)textBuffer[i]);
-    dirty_ = true;
-}
 void Application::convertCaseTitle() {
     ensureWordSel(); if (!selections_[0].hasSelection()) return;
     pushUndo(); size_t a = selections_[0].min(), b = selections_[0].max();
@@ -4331,43 +4256,6 @@ void Application::importVimSettings(bool neovim) {
     wordWrap_ = settings.get<bool>("word_wrap", wordWrap_);
     pluginStatusText_ = "Imported " + source.filename().string() + " into Preferences.sublime-settings";
     pluginStatusUntil_ = SDL_GetTicks() + 5000;
-}
-
-void Application::buildVisualLineMap(float editorWidth, float gutterWidth) {
-    visualLines_.clear();
-    if (!wordWrap_) return;
-    float wrapWidth = editorWidth - gutterWidth - 16.f;
-    if (wrapColumn_ > 0) wrapWidth = std::min(wrapWidth, fontAtlas().measureText(std::string(static_cast<size_t>(wrapColumn_), '0')));
-    if (wrapWidth < 50.f) wrapWidth = 50.f;
-    float charW = std::max(1.f, fontAtlas().measureText(" "));
-    int maxCols = std::max(10, (int)(wrapWidth / charW));
-    size_t nLines = totalLines();
-    for (size_t ln = 0; ln < nLines; ++ln) {
-        if (isFolded(ln)) continue;
-        size_t ls = lineStartForLine(ln), le = lineEnd(ls);
-        int lineLen = (int)(le - ls);
-        if (lineLen <= maxCols) {
-            visualLines_.push_back({(int)ln, 0, lineLen});
-            continue;
-        }
-        int col = 0;
-        while (col < lineLen) {
-            int remaining = lineLen - col;
-            if (remaining <= maxCols) {
-                visualLines_.push_back({(int)ln, col, lineLen});
-                break;
-            }
-            // find wrap point at word boundary
-            int breakCol = col + maxCols;
-            int bestBreak = breakCol;
-            for (int i = breakCol; i > col + maxCols / 2; --i) {
-                char c = textBuffer[ls + i];
-                if (c == ' ' || c == '\t') { bestBreak = i + 1; break; }
-            }
-            visualLines_.push_back({(int)ln, col, bestBreak});
-            col = bestBreak;
-        }
-    }
 }
 
 // ── events ──
@@ -5102,6 +4990,9 @@ void Application::handleEvents() {
                     case 7: SDL_SetClipboardText(openFilePath_.c_str()); break;
                     case 8: revealInSidebar(); break;
                     case 9: showScopeName(); break;
+                    case 10: openLinkAtCursor(); break;
+                    case 11: openContainingFolder(); break;
+                    case 12: toggleInlineDiff(); break;
                 }
             }
             continue;
@@ -5112,16 +5003,13 @@ void Application::handleEvents() {
             float gutterW = sbOff + gutter_->width(), textX = gutterW + 8.f;
             float mx = (float)e.button.x, my = (float)e.button.y;
             if (my > tbH && my < wh - sbH && mx >= gutterW) {
-                float lineStep = fontAtlas().lineHeight();
-                float clickY = my + scrollY_ - (tbH + fontAtlas().ascent() + 5.0f);
-                size_t clickLine = clickY > 0.f ? (size_t)std::floor(clickY / lineStep) : 0;
-                if (clickLine >= totalLines()) clickLine = totalLines() - 1;
-                size_t ls = lineStartForLine(clickLine), le = lineEnd(ls);
-                size_t pos = ls + byteOffsetForRenderedX(fontAtlas(), std::string_view(textBuffer.data() + ls, le - ls), mx - textX + scrollX_);
+                size_t pos = posAtPoint(mx, my);
                 bool inSel = false;
                 for (auto& s : selections_) if (s.hasSelection() && pos >= s.min() && pos <= s.max()) inSel = true;
                 if (!inSel) { selections_.clear(); selections_.emplace_back(pos); }
                 editorContextItems_.clear();
+                if (!linkAt(pos).empty()) { editorContextItems_.push_back({"Open Link", 10}); editorContextItems_.push_back({"", -1, true}); }
+                for (const DiffHunk& hunk : diffHunks_) if (hunkHolds(hunk, lineOfPos(pos))) { editorContextItems_.push_back({inlineDiffShown(hunk) ? "Hide Change" : "Show Change", 12}); editorContextItems_.push_back({"", -1, true}); break; }
                 editorContextItems_.push_back({"Cut", 0});
                 editorContextItems_.push_back({"Copy", 1});
                 editorContextItems_.push_back({"Paste", 2});
@@ -5134,6 +5022,7 @@ void Application::handleEvents() {
                 if (!openFilePath_.empty()) {
                     editorContextItems_.push_back({"", -1, true});
                     editorContextItems_.push_back({"Copy File Path", 7});
+                    editorContextItems_.push_back({"Open Containing Folder", 11});
                     if (sidebarHolds(openFilePath_)) editorContextItems_.push_back({"Reveal in Side Bar", 8});
                 }
                 float popH = 4.f + editorContextItems_.size() * 24.f;
@@ -5196,7 +5085,7 @@ void Application::handleEvents() {
             }
             float lineStep = fontAtlas().lineHeight();
             float viewH = (float)wh - tbH - sbH - findPanelH;
-            float contentH = totalLines() * lineStep;
+            float contentH = (float)rowCount() * lineStep;
             float scrollPad = scrollPastEnd_ ? lineStep * 5.f : 0.f;
             float maxScroll = contentH + scrollPad > viewH ? contentH + scrollPad - viewH : 0.f;
             bool drawMinimap = minimapVisible_;
@@ -5248,13 +5137,10 @@ void Application::handleEvents() {
                 continue;
             }
             if (selecting_) {
-                float textOriginY = tbH + fontAtlas().ascent() + 5.0f;
                 if (boxSelActive_) {
                     float sidebarOffset = sidebarVisible_ ? sidebarWidth_ : 0.f;
                     float gutterW = sidebarOffset + gutter_->width(), textX = gutterW + 8.0f;
-                    float clickY = (float)e.motion.y + scrollY_ - textOriginY;
-                    int endLine = clickY > 0.f ? (int)std::floor(clickY / lineStep) : 0;
-                    if (endLine >= (int)totalLines()) endLine = (int)totalLines() - 1;
+                    int endLine = (int)rowAt(rowAtY((float)e.motion.y)).line;
                     float charW = std::max(1.f, fontAtlas().measureText(" "));
                     boxSelEndCol_ = std::max(0, (int)std::floor(((float)e.motion.x - textX + scrollX_) / charW));
                     boxSelEndLine_ = endLine;
@@ -5281,15 +5167,7 @@ void Application::handleEvents() {
                     }
                     continue;
                 }
-                float sidebarOffset = sidebarVisible_ ? sidebarWidth_ : 0.f;
-                float gutterW = sidebarOffset + gutter_->width(), textX = gutterW + 8.0f;
-                float clickY = (float)e.motion.y + scrollY_ - textOriginY;
-                size_t clickLine = clickY > 0.f ? (size_t)std::floor(clickY / lineStep) : 0;
-                if (clickLine >= totalLines()) clickLine = totalLines() - 1;
-                size_t ls = lineStartForLine(clickLine), le = lineEnd(ls);
-                std::string_view lt(textBuffer.data() + ls, le - ls);
-                size_t col = byteOffsetForRenderedX(fontAtlas(), lt, (float)e.motion.x - textX + scrollX_);
-                size_t pos = ls + col;
+                size_t pos = posAtPoint((float)e.motion.x, (float)e.motion.y), ls = lineStart(pos), le = lineEnd(ls);
                 if (clickUnit_ == 1) selections_[0].cursor = pos;
                 else {
                     size_t a = pos, b = pos;
@@ -5340,7 +5218,6 @@ void Application::handleEvents() {
                 changeFontSize(e.wheel.y);
                 continue;
             }
-            float contentH = totalLines() * lineStep + 100;
             SDL_GetWindowSize(window_, &ww, &wh);
             if ((e.wheel.direction == SDL_MOUSEWHEEL_NORMAL) && (SDL_GetModState() & KMOD_SHIFT) && !wordWrap_) {
                 float mmW = (minimapVisible_) ? minimap_->width() : 0.f;
@@ -5353,10 +5230,7 @@ void Application::handleEvents() {
                 continue;
             }
             scrollY_ -= e.wheel.y * lineStep * 3;
-            float maxS = contentH - (wh - titlebar_->height() - tabBarH_ - statusbar_->height());
-            if (maxS < 0) maxS = 0;
-            if (scrollY_ > maxS) scrollY_ = maxS;
-            if (scrollY_ < 0) scrollY_ = 0;
+            scrollY_ = std::clamp(scrollY_, 0.f, maxScrollY());
         }
         else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == 2) {
             SDL_GetWindowSize(window_, &ww, &wh);
@@ -5419,7 +5293,7 @@ void Application::handleEvents() {
             float gutterW = activePaneLeft + gutter_->width();
             float textX = gutterW + 8.0f;
             float viewH = fwh - tbH - sbH - findPanelH;
-            float contentH = totalLines() * lineStep;
+            float contentH = (float)rowCount() * lineStep;
             float scrollPad = scrollPastEnd_ ? lineStep * 5.f : 0.f;
             float maxScroll = contentH + scrollPad > viewH ? contentH + scrollPad - viewH : 0.f;
             auto clampScroll = [&] { if (scrollY_ < 0.f) scrollY_ = 0.f; if (scrollY_ > maxScroll) scrollY_ = maxScroll; };
@@ -5522,23 +5396,20 @@ void Application::handleEvents() {
             }
             // gutter fold click
             if (my > tbH && mx < gutterW) {
-                float clickY = my + scrollY_ - textOriginY;
-                size_t clickLine = clickY > 0.f ? (size_t)std::floor(clickY / lineStep) : 0;
-                if (clickLine < totalLines()) {
-                    computeLineIndents();
-                    if (isFoldableLine(clickLine) || isFoldStart(clickLine)) { toggleFold(clickLine); continue; }
-                }
+                const TextRow row = rowAt(rowAtY(my));
+                computeLineIndents();
+                if (row.first && row.removed < 0 && (isFoldableLine(row.line) || isFoldStart(row.line))) { toggleFold(row.line); continue; }
             }
             if (my > tbH && mx >= gutterW) {
                 if (activeTab_ < tabs_.size() && tabs_[activeTab_].preview) { tabs_[activeTab_].preview = false; saveSession(); }
                 auto mod = SDL_GetModState();
-                float clickY = my + scrollY_ - textOriginY;
-                size_t clickLine = clickY > 0.f ? (size_t)std::floor(clickY / lineStep) : 0;
-                if (clickLine >= totalLines()) clickLine = totalLines() - 1;
-                size_t ls = lineStartForLine(clickLine), le = lineEnd(ls);
-                std::string_view lt(textBuffer.data() + ls, le - ls);
-                size_t col = byteOffsetForRenderedX(fontAtlas(), lt, mx - textX + scrollX_);
-                size_t clickPos = ls + col;
+                const TextRow row = rowAt(rowAtY(my));
+                if (row.last && row.removed < 0 && isFoldStart(row.line)) {
+                    const auto [pillLeft, pillRight] = foldPill(row);
+                    const float rx = mx - textX + scrollX_;
+                    if (rx >= pillLeft && rx < pillRight) { toggleFold(row.line); continue; }
+                }
+                size_t clickPos = posInRow(row, mx - textX + scrollX_), ls = lineStart(clickPos), le = lineEnd(ls), col = clickPos - ls;
                 if (e.button.clicks == 1 && !(mod & (KMOD_CTRL | KMOD_ALT | KMOD_SHIFT)) && selections_.size() == 1 && selections_[0].hasSelection() &&
                     clickPos > selections_[0].min() && clickPos < selections_[0].max() && !binaryView_) {
                     dragTextPending_ = true; dragTextActive_ = false;
@@ -5582,7 +5453,7 @@ void Application::handleEvents() {
                 float sbH = statusbar_->height();
                 float viewH = (float)rh - tbH - sbH;
                 float lineStep = fontAtlas().lineHeight();
-                float contentH = totalLines() * lineStep;
+                float contentH = (float)rowCount() * lineStep;
                 float scrollPad = scrollPastEnd_ ? lineStep * 5.f : 0.f;
                 float maxScroll = contentH + scrollPad > viewH ? contentH + scrollPad - viewH : 0.f;
                 float rel = viewH > 0.f ? (minimapPendingJumpY_ - tbH) / viewH : 0.f;
@@ -5591,7 +5462,7 @@ void Application::handleEvents() {
                 scrollY_ = rel * maxScroll;
             }
             if (dragTextPending_) {
-                size_t pos = textPosAtMouse((float)e.button.x, (float)e.button.y);
+                size_t pos = posAtPoint((float)e.button.x, (float)e.button.y);
                 size_t a = dragSelA_, b = dragSelB_;
                 bool copy = (SDL_GetModState() & KMOD_CTRL) != 0;
                 dragTextPending_ = false;
@@ -5627,6 +5498,7 @@ void Application::handleEvents() {
                 sym == SDLK_LALT || sym == SDLK_RALT || sym == SDLK_LGUI || sym == SDLK_RGUI) {
                 continue;
             }
+            if (handleViEvent(e)) continue;
             auto& sel = selections_[0];
             bool shift = mod & KMOD_SHIFT, ctrl = mod & KMOD_CTRL;
             // convert to key string for keybinding dispatch
@@ -5685,6 +5557,7 @@ void Application::handleEvents() {
                 if (ctrl && sym == SDLK_b) { toggleSidebar(); continue; }
                 if (ctrl && sym == SDLK_z) { if (shift) revertAllModifications(); else revertHunk(); continue; }
                 if (ctrl && sym == SDLK_v) { openPasteHistory(); continue; }
+                if (ctrl && sym == SDLK_SLASH) { toggleInlineDiff(); continue; }
                 if (ctrl && sym == SDLK_t) { foldTagAttributes(); continue; }
                 if (ctrl && sym == SDLK_RIGHTBRACKET) { reindent(); continue; }
                 if (sym == SDLK_LEFT || sym == SDLK_RIGHT) { if (shift) moveFileToNeighboringGroup(sym == SDLK_RIGHT); else focusNeighboringGroup(sym == SDLK_RIGHT); continue; }
@@ -5755,7 +5628,7 @@ void Application::handleEvents() {
             else if (sym == SDLK_F2 && (mod & KMOD_SHIFT)) { prevBookmark(); }
             else if (sym == SDLK_F2 && !(mod & KMOD_CTRL)) { nextBookmark(); }
             else if (sym == SDLK_F11 && !(mod & KMOD_SHIFT)) { toggleFullscreen(); }
-            else if ((mod & KMOD_ALT) && sym == SDLK_z) { wordWrap_ = !wordWrap_; visualLines_.clear(); }
+            else if ((mod & KMOD_ALT) && sym == SDLK_z) { toggleWordWrap(); }
             else if (ctrl && !shift && sym == SDLK_n) newBuffer();
             else if (ctrl && !shift && sym == SDLK_w) closeTab(activeTab_);
             else if (ctrl && shift && sym == SDLK_LEFTBRACKET) toggleFold(lineOfPos(sel.cursor));
@@ -5822,6 +5695,7 @@ void Application::handleEvents() {
                     if (shift) sel.cursor = pos; else sel.anchor = sel.cursor = pos;
                 } else if (!shift && sel.hasSelection()) { sel.anchor = sel.cursor = sel.min(); desiredCursorX_ = -1.f; }
                 else { if (sel.cursor > 0) { size_t p = prevUtf8(textBuffer, sel.cursor); if (shift) sel.cursor = p; else sel.anchor = sel.cursor = p; } desiredCursorX_ = -1.f; }
+                if (isFolded(lineOfPos(sel.cursor))) { sel.cursor = skipFold(sel.cursor, false); if (!shift) sel.anchor = sel.cursor; }
             }
             else if (sym == SDLK_RIGHT) {
                 if (ctrl || (mod & KMOD_ALT)) {
@@ -5829,41 +5703,24 @@ void Application::handleEvents() {
                     if (shift) sel.cursor = pos; else sel.anchor = sel.cursor = pos;
                 } else if (!shift && sel.hasSelection()) { sel.anchor = sel.cursor = sel.max(); desiredCursorX_ = -1.f; }
                 else { if (sel.cursor < textBuffer.size()) { size_t p = nextUtf8Boundary(textBuffer, sel.cursor); if (shift) sel.cursor = p; else sel.anchor = sel.cursor = p; } desiredCursorX_ = -1.f; }
+                if (isFolded(lineOfPos(sel.cursor))) { sel.cursor = skipFold(sel.cursor, true); if (!shift) sel.anchor = sel.cursor; }
             }
             else if (sym == SDLK_INSERT && !ctrl && !shift) { overwrite_ = !overwrite_; }
             else if (sym == SDLK_UP) {
                 if (acActive_) { if (acSelected_ > 0) --acSelected_; }
                 else if (moveToLimit_ && lineOfPos(sel.cursor) == 0) { if (shift) sel.cursor = 0; else sel.anchor = sel.cursor = 0; }
-                else { size_t cl = lineOfPos(sel.cursor); if (cl > 0) {
-                    size_t ls = lineStartForLine(cl - 1), le = lineEnd(ls);
-                    std::string_view lt(textBuffer.data() + ls, le - ls);
-                    if (desiredCursorX_ < 0) desiredCursorX_ = fontAtlas().measureText(textBuffer.substr(lineStart(sel.cursor), sel.cursor - lineStart(sel.cursor)));
-                    size_t col = 0; float adv = 0;
-                    for (size_t i = 0; i < lt.size(); ) {
-                        uint32_t cp = (uint8_t)lt[i]; int b = 1;
-                        if (cp >= 0xF0) b = 4; else if (cp >= 0xE0) b = 3; else if (cp >= 0xC0) b = 2;
-                        int cw = (cp == '\t') ? (int)fontAtlas().measureText(" ") * 2 : fontAtlas().getGlyph(cp).advance;
-                        if (adv + cw / 2.f > desiredCursorX_) break; adv += cw; col += b; i += b;
-                    }
-                    size_t np = ls + col; if (shift) sel.cursor = np; else sel.anchor = sel.cursor = np;
-                } }
+                else {
+                    size_t np = stepRows(sel.cursor, sym == SDLK_UP ? -1 : 1, desiredCursorX_);
+                    if (shift) sel.cursor = np; else sel.anchor = sel.cursor = np;
+                }
             }
             else if (sym == SDLK_DOWN) {
                 if (acActive_) { if (acSelected_ < (int)acItems_.size() - 1) ++acSelected_; }
                 else if (moveToLimit_ && lineOfPos(sel.cursor) + 1 >= totalLines()) { size_t end = textBuffer.size(); if (shift) sel.cursor = end; else sel.anchor = sel.cursor = end; }
-                else { size_t cl = lineOfPos(sel.cursor); if (cl < totalLines() - 1) {
-                    size_t nls = lineStartForLine(cl + 1), le = lineEnd(nls);
-                    std::string_view lt(textBuffer.data() + nls, le - nls);
-                    if (desiredCursorX_ < 0) desiredCursorX_ = fontAtlas().measureText(textBuffer.substr(lineStart(sel.cursor), sel.cursor - lineStart(sel.cursor)));
-                    size_t col = 0; float adv = 0;
-                    for (size_t i = 0; i < lt.size(); ) {
-                        uint32_t cp = (uint8_t)lt[i]; int b = 1;
-                        if (cp >= 0xF0) b = 4; else if (cp >= 0xE0) b = 3; else if (cp >= 0xC0) b = 2;
-                        int cw = (cp == '\t') ? (int)fontAtlas().measureText(" ") * 2 : fontAtlas().getGlyph(cp).advance;
-                        if (adv + cw / 2.f > desiredCursorX_) break; adv += cw; col += b; i += b;
-                    }
-                    size_t np = nls + col; if (shift) sel.cursor = np; else sel.anchor = sel.cursor = np;
-                } }
+                else {
+                    size_t np = stepRows(sel.cursor, sym == SDLK_UP ? -1 : 1, desiredCursorX_);
+                    if (shift) sel.cursor = np; else sel.anchor = sel.cursor = np;
+                }
             }
             else if (sym == SDLK_HOME) {
                 if (ctrl) { if (shift) sel.cursor = 0; else sel.anchor = sel.cursor = 0; }
@@ -5871,33 +5728,35 @@ void Application::handleEvents() {
                     size_t ls = lineStart(sel.cursor), firstText = ls;
                     while (firstText < textBuffer.size() && (textBuffer[firstText] == ' ' || textBuffer[firstText] == '\t')) ++firstText;
                     if (firstText > lineEnd(ls)) firstText = lineEnd(ls);
-                    size_t target = sel.cursor == firstText ? ls : firstText;
+                    syncRows();
+                    const TextRow row = rowAt(rowOfPos(sel.cursor));
+                    size_t target = !row.first && sel.cursor != row.start ? row.start : sel.cursor == firstText ? ls : firstText;   // on a wrapped row, its start comes first
                     if (shift) sel.cursor = target; else sel.anchor = sel.cursor = target;
                 }
                 desiredCursorX_ = -1.f;
             }
             else if (sym == SDLK_END) {
                 if (ctrl) { if (shift) sel.cursor = textBuffer.size(); else sel.anchor = sel.cursor = textBuffer.size(); }
-                else { size_t le = lineEnd(sel.cursor); if (shift) sel.cursor = le; else sel.anchor = sel.cursor = le; }
+                else {
+                    syncRows();
+                    const TextRow row = rowAt(rowOfPos(sel.cursor));
+                    const size_t rowEnd = row.last ? lineEnd(sel.cursor) : prevUtf8(textBuffer, row.end), le = sel.cursor == rowEnd ? lineEnd(sel.cursor) : rowEnd;
+                    if (shift) sel.cursor = le; else sel.anchor = sel.cursor = le;
+                }
                 desiredCursorX_ = -1.f;
             }
-            else if (sym == SDLK_PAGEUP) {
-                int w1, h1; SDL_GetWindowSize(window_, &w1, &h1);
-                float vl = (h1 - titlebar_->height() - tabBarH_ - statusbar_->height()) / fontAtlas().lineHeight();
-                size_t cl = lineOfPos(sel.cursor), tl = (cl > (size_t)vl) ? cl - (size_t)vl : 0;
-                size_t p = lineStartForLine(tl); if (shift) sel.cursor = p; else sel.anchor = sel.cursor = p; desiredCursorX_ = -1.f;
-            }
-            else if (sym == SDLK_PAGEDOWN) {
-                int w1, h1; SDL_GetWindowSize(window_, &w1, &h1);
-                float vl = (h1 - titlebar_->height() - tabBarH_ - statusbar_->height()) / fontAtlas().lineHeight();
-                size_t cl = lineOfPos(sel.cursor), tl = cl + (size_t)vl, tot = totalLines();
-                if (tl >= tot) tl = tot - 1;
-                size_t p = lineStartForLine(tl); if (shift) sel.cursor = p; else sel.anchor = sel.cursor = p; desiredCursorX_ = -1.f;
+            else if (sym == SDLK_PAGEUP || sym == SDLK_PAGEDOWN) {
+                const EditorArea area = editorArea();
+                const long page = std::max(1L, (long)((area.bottom - area.originY) / fontAtlas().lineHeight()) - 1);
+                size_t p = stepRows(sel.cursor, sym == SDLK_PAGEUP ? -page : page, desiredCursorX_);
+                if (shift) sel.cursor = p; else sel.anchor = sel.cursor = p;
+                scrollY_ = std::clamp(scrollY_ + (sym == SDLK_PAGEUP ? -page : page) * fontAtlas().lineHeight(), 0.f, maxScrollY());
             }
             if (dirty_) { syntaxDirty_ = true; indentsDirty_ = true; maxLineWidthDirty_ = true; }
             ensureCursorVisible();
         }
         else if (e.type == SDL_TEXTINPUT) {
+            if (handleViEvent(e)) continue;
             if (overwrite_ && !binaryView_ && selections_.size() == 1 && !selections_[0].hasSelection() &&
                 selections_[0].cursor < textBuffer.size() && textBuffer[selections_[0].cursor] != '\n' && textBuffer[selections_[0].cursor] != '\r') {
                 pushUndo();
@@ -6279,10 +6138,7 @@ void Application::update() {
         autoScrollLastTick_ = now;
         float distance = (float)mouseY_ - autoScrollAnchorY_;
         if (std::abs(distance) > 8.f) {
-            int wh = 0; SDL_GetWindowSize(window_, nullptr, &wh);
-            float lineStep = fontAtlas().lineHeight();
-            float viewH = (float)wh - titlebar_->height() - tabBarH_ - statusbar_->height();
-            float maxScroll = std::max(0.f, totalLines() * lineStep - viewH);
+            float maxScroll = maxScrollY();
             float speed = (distance > 0.f ? 1.f : -1.f) * (std::abs(distance) - 8.f) * 0.12f;
             scrollY_ = std::clamp(scrollY_ + speed * elapsed, 0.f, maxScroll);
         }
@@ -6351,15 +6207,37 @@ void Application::render() {
     if (activeRect.b < fwh - windowSbH - 0.5f) findPanelH = 0.f;
     float lineStep = fontAtlas().lineHeight();
     float textOriginY = tbH + fontAtlas().ascent() + 5.0f;
+    ensureLargeFileWindowForLine((size_t)(scrollY_ / lineStep));
+    refreshDiffHunks(false);
+    syncRows();
     size_t lineCount = totalLines();
-    size_t firstVisibleLine = (size_t)(scrollY_ / lineStep);
-    ensureLargeFileWindowForLine(firstVisibleLine);
-    lineCount = totalLines();
     size_t currentLine = lineOfPos(selections_[0].cursor);
     size_t currentCol = colOfPos(selections_[0].cursor);
-    size_t firstRenderLine = firstVisibleLine > 2 ? firstVisibleLine - 2 : 0;
-    size_t lastRenderLine = lineCount > 0 ? std::min(lineCount - 1, (size_t)((scrollY_ + (fwh - sbH - findPanelH - tbH)) / lineStep) + 3) : 0;
-    float firstVisibleY = textOriginY + firstVisibleLine * lineStep - scrollY_;
+    const size_t firstVisibleRow = (size_t)(scrollY_ / lineStep), lastRow = std::min(rowCount() - 1, (size_t)((scrollY_ + (fwh - sbH - findPanelH - tbH)) / lineStep) + 3);
+    std::vector<std::pair<size_t, TextRow>> shown;   // the rows on screen and a few around them, with their place in the row list
+    for (size_t index = firstVisibleRow > 2 ? firstVisibleRow - 2 : 0; index <= lastRow; ++index) shown.emplace_back(index, rowAt(index));
+    const size_t firstRenderLine = shown.empty() ? 0 : shown.front().second.line, lastRenderLine = shown.empty() ? 0 : shown.back().second.line;
+    auto rowY = [&](size_t index) { return textOriginY + (float)index * lineStep - scrollY_; };
+    auto drawRowText = [&](SyntaxHighlighter& highlighter, const std::string& text, const std::vector<SyntaxToken>& tokens, size_t from, size_t to, float x, float y, float clipLeft, float clipRight) {
+        const auto plain = highlighter.scopeColor(0);
+        auto piece = [&](size_t a, size_t b, const auto& c, int style) {
+            if (b <= a || x > clipRight) return;
+            std::string_view part(text.data() + a, b - a);
+            if (style & 1) boldFontAtlas().drawTextClipped(part, x, y, clipLeft, clipRight, c.r, c.g, c.b, 1.0f);
+            else if (style & 2) fontAtlas().drawTextItalic(part, x, y, 1.f, c.r, c.g, c.b, 1.0f);
+            else fontAtlas().drawTextClipped(part, x, y, clipLeft, clipRight, c.r, c.g, c.b, 1.0f);
+            x += fontAtlas().measureText(part);
+        };
+        size_t done = from;
+        for (const auto& token : tokens) {
+            const size_t a = std::max(token.start, done), b = std::min(token.start + token.length, to);
+            if (b <= a) continue;
+            piece(done, a, plain, 0);
+            piece(a, b, highlighter.scopeColor(token), highlighter.scopeStyle(token));
+            done = b;
+        }
+        piece(done, to, plain, 0);
+    };
     bool externalPopupWindow = useExternalPopupWindow();
     deferPopupDraw_ = externalPopupWindow && (titlebar_->isMenuOpen() || tabDropdownOpen_ || tabContextOpen_ || sidebarContextOpen_ || editorContextOpen_ ||
         statusPopup_ != StatusPopup::None ||
@@ -6420,53 +6298,34 @@ void Application::render() {
         glEnable(GL_SCISSOR_TEST);
         GLRenderer::scissor((int)paneLeft, (int)sbH, (int)std::max(1.f, paneRight - paneLeft - 1.f), wh - (int)(tbH + sbH));
         const std::string& preview = tab.text;
-        float yPreview = tbH + fontAtlas().ascent() + 4.f - tab.scrollY;
+        float yPreview = tbH + fontAtlas().ascent() + 5.f - tab.scrollY;
         size_t line = 0, pos = 0;
-        size_t maxLines = 0;
+        auto fold = tab.foldedRegions.begin();
+        int hiddenTo = -1;
+        const float paneTextX = paneLeft + gutterW + 8.f, paneWrapW = wordWrap_ && !tab.binaryView && !tab.largeFileGuarded ? std::max(1.f, paneRight - mmW - scrollbarW - paneTextX - 6.f) : 0.f;
         while (pos <= preview.size() && yPreview < fwh - sbH) {
             size_t end = preview.find('\n', pos);
             if (end == std::string::npos) end = preview.size();
-            if (yPreview + lineStep >= tbH) {
-                std::string lineNo = std::to_string(line + 1);
-                float lw = fontAtlas().measureText(lineNo);
-                fontAtlas().drawText(lineNo, paneLeft + gutterW - lw - 8.f, yPreview, 0.45f, 0.45f, 0.50f, 1.f);
+            for (; fold != tab.foldedRegions.end() && fold->first < (int)line; ++fold) hiddenTo = std::max(hiddenTo, fold->second);
+            if ((int)line > hiddenTo) {
                 std::string_view text(preview.data() + pos, end - pos);
-                auto tokens = paneSyntax.highlightLine(text, pos);
-                float cx = paneLeft + gutterW + 8.f;
-                float clipLeft = paneLeft + gutterW + 8.f;
-                float clipRight = paneRight - 8.f;
-                if (tokens.empty()) {
-                    auto& c = paneSyntax.scopeColor(0);
-                    fontAtlas().drawTextClipped(text, cx, yPreview, clipLeft, clipRight, c.r, c.g, c.b, 1.f);
-                } else {
-                    size_t prevEnd = 0;
-                    for (auto& tok : tokens) {
-                        if (tok.start > pos + prevEnd) {
-                            auto& c = paneSyntax.scopeColor(0);
-                            std::string_view gap(preview.data() + pos + prevEnd, tok.start - pos - prevEnd);
-                            fontAtlas().drawTextClipped(gap, cx, yPreview, clipLeft, clipRight, c.r, c.g, c.b, 1.f);
-                            cx += fontAtlas().measureText(gap);
-                        }
-                        auto& c = paneSyntax.scopeColor(tok);
-                        std::string_view tokText(preview.data() + tok.start, tok.length);
-                        fontAtlas().drawTextClipped(tokText, cx, yPreview, clipLeft, clipRight, c.r, c.g, c.b, 1.f);
-                        cx += fontAtlas().measureText(tokText);
-                        prevEnd = (tok.start - pos) + tok.length;
-                        if (cx > clipRight) break;
+                float indent = 0.f;
+                std::vector<size_t> breaks = wrapBreaks(text, paneWrapW, indent);
+                std::vector<SyntaxToken> tokens;
+                bool parsed = false;
+                for (size_t part = 0; part <= breaks.size(); ++part, yPreview += lineStep) {
+                    if (yPreview + lineStep < tbH || yPreview >= fwh - sbH) continue;
+                    if (!parsed) { tokens = paneSyntax.highlightLine(text, pos); parsed = true; }
+                    if (part == 0) {
+                        std::string lineNo = std::to_string(line + 1);
+                        fontAtlas().drawText(lineNo, paneLeft + gutterW - fontAtlas().measureText(lineNo) - 8.f, yPreview, 0.45f, 0.45f, 0.50f, 1.f);
                     }
-                    if (prevEnd < end - pos) {
-                        auto& c = paneSyntax.scopeColor(0);
-                        std::string_view rest(preview.data() + pos + prevEnd, end - pos - prevEnd);
-                        fontAtlas().drawTextClipped(rest, cx, yPreview, clipLeft, clipRight, c.r, c.g, c.b, 1.f);
-                    }
+                    drawRowText(paneSyntax, preview, tokens, pos + (part ? breaks[part - 1] : 0), part < breaks.size() ? pos + breaks[part] : end, paneTextX + (part ? indent : 0.f), yPreview, paneTextX, paneRight - 8.f);
                 }
             }
             if (end >= preview.size()) break;
             pos = end + 1;
             ++line;
-            ++maxLines;
-            yPreview += lineStep;
-            if (maxLines > 2000) break;
         }
         glDisable(GL_SCISSOR_TEST);
     }
@@ -6487,7 +6346,9 @@ void Application::render() {
     addSolid(activePaneLeft, tbH, editorRight, editorBottom, editorBg.r, editorBg.g, editorBg.b, 1.f);
     flushSolid();
     gutter_->setRelative(relNums_);
-    gutter_->draw(fontAtlas(), lineCount, currentLine, firstVisibleLine, activePaneLeft, firstVisibleY, lineStep, fwh - sbH, tbH);
+    std::vector<std::pair<size_t, float>> numbers;
+    for (const auto& [index, row] : shown) if (row.first && row.removed < 0) numbers.emplace_back(row.line, rowY(index));
+    gutter_->draw(fontAtlas(), lineCount, currentLine, numbers, activePaneLeft, fwh - sbH, tbH);
     drawModificationMarkers(gutterRight, textOriginY, lineStep, tbH, editorBottom);
     drawPluginGutterIcons(gutterRight, textOriginY, lineStep, tbH, editorBottom, firstRenderLine, lastRenderLine);
     flushSolid();
@@ -6495,22 +6356,23 @@ void Application::render() {
     glEnable(GL_SCISSOR_TEST);
     GLRenderer::scissor((int)gutterRight, (int)(sbH + hScrollbarH), (int)std::max(1.f, editorRight - gutterRight), wh - (int)(tbH + sbH + hScrollbarH));
 
-    {
-        float cy = textOriginY + currentLine * lineStep - scrollY_;
-        if (cy + lineStep >= tbH && cy <= editorBottom) {
-            auto lineBg = syntax_->lineHighlightColor();
-            addSolid(gutterRight, cy, editorRight, cy + lineStep, lineBg.r, lineBg.g, lineBg.b, 1.f);
-        }
+    const auto lineBg = syntax_->lineHighlightColor();
+    for (const auto& entry : shown) {
+        const TextRow& row = entry.second;
+        const float ry = rowY(entry.first);
+        if (row.removed < 0 && row.line == currentLine) addSolid(gutterRight, ry, editorRight, ry + lineStep, lineBg.r, lineBg.g, lineBg.b, 1.f);
+        if (row.removed >= 0) addSolid(gutterRight, ry, editorRight, ry + lineStep, 0.90f, 0.30f, 0.30f, 0.17f);
+        else if (!inlineDiffOpen_.empty() && std::any_of(diffHunks_.begin(), diffHunks_.end(), [&](const DiffHunk& h) { return row.line >= h.newStart && row.line < h.newEnd && inlineDiffShown(h); }))
+            addSolid(gutterRight, ry, editorRight, ry + lineStep, 0.35f, 0.75f, 0.40f, 0.15f);
     }
-    if (spellCheck_ && spell_.loaded() && !wordWrap_) {
-        for (size_t ln = firstRenderLine; ln <= lastRenderLine && ln < totalLines(); ++ln) {
-            if (isFolded(ln)) continue;
-            float uy = textOriginY + ln * lineStep - scrollY_ + lineStep - 2.f;
-            if (uy < tbH || uy > editorBottom) continue;
-            size_t lineStartPos = lineStartForLine(ln);
-            for (auto& [ws, we] : misspelledInLine(ln)) {
-                float ux0 = drawTextX + fontAtlas().measureText(std::string_view(textBuffer.data() + lineStartPos, ws));
-                float ux1 = drawTextX + fontAtlas().measureText(std::string_view(textBuffer.data() + lineStartPos, we));
+    if (spellCheck_ && spell_.loaded()) {
+        for (const auto& [index, row] : shown) {
+            const float uy = rowY(index) + lineStep - 2.f;
+            if (row.removed >= 0 || uy < tbH || uy > editorBottom) continue;
+            const size_t lineStartPos = lineStartForLine(row.line);
+            for (auto& [ws, we] : misspelledInLine(row.line)) {
+                if (lineStartPos + we <= row.start || lineStartPos + ws >= row.end) continue;
+                const float ux0 = drawTextX + xInRow(row, lineStartPos + ws), ux1 = drawTextX + xInRow(row, lineStartPos + we);
                 for (float ux = ux0; ux < ux1; ux += 4.f) addSolid(ux, uy + ((static_cast<int>((ux - ux0) / 4.f) & 1) ? 1.f : 0.f), std::min(ux + 3.f, ux1), uy + 1.5f + ((static_cast<int>((ux - ux0) / 4.f) & 1) ? 1.f : 0.f), 0.92f, 0.32f, 0.32f, 1.f);
             }
         }
@@ -6526,136 +6388,88 @@ void Application::render() {
 
     drawEditorHighlights(drawTextX, textOriginY, lineStep, tbH, editorBottom, firstRenderLine, lastRenderLine, gutterRight, editorRight);
 
+    const float spaceWidth = fontAtlas().measureText(" ");
     for (auto& s : selections_) {
         if (!s.hasSelection()) continue;
-        size_t a = s.min(), b = s.max();
-        size_t startLine = lineOfPos(a), endLine = lineOfPos(b);
-        size_t la = startLine, lb = endLine;
-        if (lb < firstRenderLine || la > lastRenderLine) continue;
-        la = std::max(la, firstRenderLine);
-        lb = std::min(lb, lastRenderLine);
+        const size_t a = s.min(), b = s.max();
+        bool started = false;
         float prevSx = 0.f, prevEx = 0.f;
-        for (size_t ln = la; ln <= lb; ++ln) {
-            if (isFolded(ln)) continue;
-            size_t ls = lineStartForLine(ln), le = lineEnd(ls);
-            size_t ss = (ln == startLine) ? a : ls;
-            size_t se = (ln == endLine) ? b : le;
-            ss = std::clamp(ss, ls, le);
-            se = std::clamp(se, ls, le);
-            if (ss == se && ln != endLine) se = le;
-            float sy = textOriginY + ln * lineStep - scrollY_;
-            if (sy + lineStep < tbH || sy > editorBottom) continue;
-            float sx = drawTextX + fontAtlas().measureText(std::string_view(textBuffer.data() + ls, ss - ls));
-            float ex = drawTextX + fontAtlas().measureText(std::string_view(textBuffer.data() + ls, se - ls));
+        for (const auto& [index, row] : shown) {
+            if (row.removed >= 0 || b <= row.start || a > row.end || (a == row.end && !row.last)) continue;
+            const float sy = rowY(index), sx = drawTextX + xInRow(row, a);
+            const float ex = drawTextX + xInRow(row, b) + (row.last && b > row.end ? spaceWidth * 0.6f : 0.f);   // a little past the text when the line break is selected too
             addSolid(sx, sy, ex, sy + lineStep, accentColor_.r, accentColor_.g, accentColor_.b, 0.35f);
             if (selBorder_) {
                 auto edge = [&](float x0, float x1, float y) { if (x1 > x0) addSolid(x0, y, x1, y + 1.f, accentColor_.r, accentColor_.g, accentColor_.b, 0.9f); };
                 float ey = sy + lineStep - 1.f;
                 addSolid(sx, sy, sx + 1.f, sy + lineStep, accentColor_.r, accentColor_.g, accentColor_.b, 0.9f);
                 addSolid(ex - 1.f, sy, ex, sy + lineStep, accentColor_.r, accentColor_.g, accentColor_.b, 0.9f);
-                if (ln == la || ln == startLine) edge(sx, ex, sy);
+                if (!started) edge(sx, ex, sy);
                 else { edge(sx, std::min(ex, prevSx), sy); edge(std::max(sx, prevEx), ex, sy); edge(prevSx, std::min(prevEx, sx), sy); edge(std::max(prevSx, ex), prevEx, sy); }
-                if (ln == endLine) edge(sx, ex, ey);
+                if (b <= row.end) edge(sx, ex, ey);
                 prevSx = sx; prevEx = ex;
             }
+            started = true;
         }
     }
 
-    // text lines with syntax highlighting
-    // indent guides + fold ... + whitespace dots
-    float spaceWidth = fontAtlas().measureText(" ");
-    float y = textOriginY - scrollY_;
-    size_t lineIdx = 0, lStart = 0;
-    // build indent guide data: track per-line indent
     computeLineIndents();
     // draw indent guides (vertical 1px lines at each indent level)
-    {
-        float gy = textOriginY + firstRenderLine * lineStep - scrollY_;
-        for (size_t ln = firstRenderLine; ln <= lastRenderLine && ln < totalLines(); ++ln) {
-            if (isFolded(ln)) continue;
-            if (gy + lineStep < tbH) { gy += lineStep; continue; }
-            if (gy > fwh) break;
-            int indent = (ln < lineIndents_.size()) ? lineIndents_[ln] : 0;
-            int cursorIndent = (currentLine < lineIndents_.size()) ? lineIndents_[currentLine] : 0;
-            int activeLvl = cursorIndent > 0 ? ((cursorIndent - 1) / tabSize_) * tabSize_ : 0;
-            for (int lvl = tabSize_; lvl <= indent; lvl += tabSize_) {
-                float gx = drawTextX + lvl * spaceWidth;
-                bool active = activeLvl > 0 && lvl == activeLvl;
-                if (active) addSolid(gx, gy, gx + 1, gy + lineStep, 0.420f, 0.447f, 0.502f, 0.75f);
-                else addSolid(gx, gy, gx + 1, gy + lineStep, 0.294f, 0.314f, 0.345f, 0.55f);
-            }
-            gy += lineStep;
+    const ThemeColor guideColor = ThemeEngine::instance().fgColor();
+    for (const auto& [index, row] : shown) {
+        if (row.removed >= 0) continue;
+        const float gy = rowY(index);
+        int indent = (row.line < lineIndents_.size()) ? lineIndents_[row.line] : 0;
+        int cursorIndent = (currentLine < lineIndents_.size()) ? lineIndents_[currentLine] : 0;
+        int activeLvl = cursorIndent > 0 ? ((cursorIndent - 1) / tabSize_) * tabSize_ : -1;
+        for (int lvl = 0; lvl < indent; lvl += tabSize_) {
+            float gx = drawTextX + lvl * spaceWidth;
+            addSolid(gx, gy, gx + 1, gy + lineStep, guideColor.r, guideColor.g, guideColor.b, lvl == activeLvl ? 0.38f : 0.16f);
         }
+    }
+    for (const auto& [index, row] : shown) {
+        if (row.removed >= 0 || !row.last || !isFoldStart(row.line)) continue;
+        const auto [pillLeft, pillRight] = foldPill(row);
+        const float cy = rowY(index) + lineStep * 0.5f, middle = drawTextX + (pillLeft + pillRight) * 0.5f;
+        const ThemeColor dots = UiTheme::instance().m(0.70f, 0.72f, 0.76f);
+        Shapes::roundRect(solidVerts_, drawTextX + pillLeft, cy - 5.5f, drawTextX + pillRight, cy + 5.5f, 3.5f, dots, 0.22f);
+        for (int dot = -1; dot <= 1; ++dot) Shapes::circle(solidVerts_, middle + dot * 5.f, cy, 1.3f, dots);
     }
 
     flushSolid();
-    // text lines
-    y = textOriginY + firstRenderLine * lineStep - scrollY_;
-    lineIdx = firstRenderLine; lStart = lineStartForLine(firstRenderLine);
-    while (lStart <= textBuffer.size()) {
-        size_t lEnd = textBuffer.find('\n', lStart);
-        if (lEnd == std::string::npos) lEnd = textBuffer.size();
-        if (!isFolded(lineIdx) && y + lineStep > tbH && y < editorBottom) {
-            std::string_view line(textBuffer.data() + lStart, lEnd - lStart);
-            auto tokens = syntax_->highlightLine(line, lStart);
-            if (tokens.empty()) {
-                auto& c = syntax_->scopeColor(0);
-                fontAtlas().drawTextClipped(line, drawTextX, y, textX, editorRight, c.r, c.g, c.b, 1.0f);
-            } else {
-                float cx = drawTextX;
-                size_t prevEnd = 0;
-                for (auto& tok : tokens) {
-                    if (tok.start > lStart + prevEnd) {
-                        auto& c = syntax_->scopeColor(0);
-                        std::string_view gap(textBuffer.data() + lStart + prevEnd, tok.start - lStart - prevEnd);
-                        fontAtlas().drawTextClipped(gap, cx, y, textX, editorRight, c.r, c.g, c.b, 1.0f);
-                        cx += fontAtlas().measureText(gap);
-                    }
-                    auto& c = syntax_->scopeColor(tok);
-                    std::string_view tokText(textBuffer.data() + tok.start, tok.length);
-                    int style = syntax_->scopeStyle(tok);
-                    if (style & 1) boldFontAtlas().drawTextClipped(tokText, cx, y, textX, editorRight, c.r, c.g, c.b, 1.0f);
-                    else if (style & 2) fontAtlas().drawTextItalic(tokText, cx, y, 1.f, c.r, c.g, c.b, 1.0f);
-                    else fontAtlas().drawTextClipped(tokText, cx, y, textX, editorRight, c.r, c.g, c.b, 1.0f);
-                    cx += fontAtlas().measureText(tokText);
-                    prevEnd = (tok.start - lStart) + tok.length;
-                    if (cx > editorRight) break;
-                }
-                if (prevEnd < lEnd - lStart) {
-                    auto& c = syntax_->scopeColor(0);
-                    std::string_view rest(textBuffer.data() + lStart + prevEnd, lEnd - lStart - prevEnd);
-                    fontAtlas().drawTextClipped(rest, cx, y, textX, editorRight, c.r, c.g, c.b, 1.0f);
-                }
+    // text rows
+    {
+        size_t parsedLine = std::string::npos;
+        std::vector<SyntaxToken> tokens;
+        for (const auto& [index, row] : shown) {
+            const float ry = rowY(index);
+            if (ry + lineStep <= tbH || ry >= editorBottom) continue;
+            if (row.removed >= 0) {
+                const auto& c = syntax_->scopeColor(0);
+                if (static_cast<size_t>(row.removed) < diffOldLines_.size()) fontAtlas().drawTextClipped(diffOldLines_[static_cast<size_t>(row.removed)], drawTextX, ry, textX, editorRight, c.r, c.g, c.b, 0.75f);
+                continue;
             }
-            if (isFoldStart(lineIdx)) {
-                float ellipsisX = drawTextX + fontAtlas().measureText(line) + fontAtlas().measureText(" ");
-                fontAtlas().drawText("...", ellipsisX, y, 0.55f, 0.55f, 0.60f, 1.f);
+            if (row.line != parsedLine) {
+                const size_t start = lineStartForLine(row.line);
+                size_t end = textBuffer.find('\n', start);
+                if (end == std::string::npos) end = textBuffer.size();
+                tokens = syntax_->highlightLine(std::string_view(textBuffer.data() + start, end - start), start);
+                parsedLine = row.line;
             }
+            drawRowText(*syntax_, textBuffer, tokens, row.start, row.end, drawTextX + row.indent, ry, textX, editorRight);
         }
-        y += isFolded(lineIdx) ? 0 : lineStep;
-        ++lineIdx; lStart = lEnd + 1;
-        if (lineIdx > lastRenderLine || y > fwh) break;
     }
     drawPluginPhantoms(drawTextX, textOriginY, lineStep, tbH, editorBottom, firstRenderLine, lastRenderLine, textX, editorRight);
 
-    {
-        for (auto& s : selections_) {
-            if (!s.hasSelection()) continue;
-            size_t sa = s.min(), sb = s.max();
-            size_t la = lineOfPos(sa), lb = lineOfPos(sb);
-            if (lb < firstRenderLine || la > lastRenderLine) continue;
-            la = std::max(la, firstRenderLine);
-            lb = std::min(lb, lastRenderLine);
-            for (size_t ln = la; ln <= lb; ++ln) {
-                size_t ls = lineStartForLine(ln), le = lineEnd(ls);
-                size_t start = std::max(sa, ls);
-                size_t end = std::min(sb, le);
-                float wy = textOriginY + ln * lineStep - scrollY_;
-                if (wy + lineStep < tbH || wy > editorBottom) continue;
-                for (size_t pos = start; pos < end; ++pos) {
+    for (auto& s : selections_) {   // whitespace in the selection
+        if (!s.hasSelection()) continue;
+        for (const auto& [index, row] : shown) {
+            const float wy = rowY(index);
+            if (row.removed >= 0 || wy + lineStep < tbH || wy > editorBottom) continue;
+            for (size_t pos = std::max(s.min(), row.start), end = std::min(s.max(), row.end); pos < end; ++pos) {
                 char c = textBuffer[pos];
                 if (c != ' ' && c != '\t') continue;
-                float wx = drawTextX + fontAtlas().measureText(std::string_view(textBuffer.data() + ls, pos - ls));
+                float wx = drawTextX + xInRow(row, pos);
                 if (c == ' ') {
                     float cx = wx + spaceWidth / 2.f, cy = wy + lineStep / 2.f, r = 1.2f;
                     addSolid(cx-r, cy-r, cx+r, cy+r, 0.45f, 0.45f, 0.5f, 0.6f);
@@ -6664,35 +6478,24 @@ void Application::render() {
                     addSolid(cx, cy, cx+5, cy+lineStep*0.2f, 0.45f, 0.45f, 0.5f, 0.6f);
                     addSolid(cx, cy+lineStep*0.4f, cx+5, cy+lineStep*0.2f, 0.45f, 0.45f, 0.5f, 0.6f);
                 }
-                }
             }
         }
     }
 
     {
         std::vector<float> fv;
-        auto ar = [&](float x0,float y0,float x1,float y1,float r,float g,float b,float a) {
-            fv.insert(fv.end(),{x0,y0,0,0,r,g,b,a, x0,y1,0,0,r,g,b,a, x1,y1,0,0,r,g,b,a, x0,y0,0,0,r,g,b,a, x1,y1,0,0,r,g,b,a, x1,y0,0,0,r,g,b,a});
-        };
-        auto tri = [&](float x0,float y0,float x1,float y1,float x2,float y2,float r,float g,float b,float a) {
-            fv.insert(fv.end(),{x0,y0,0,0,r,g,b,a, x1,y1,0,0,r,g,b,a, x2,y2,0,0,r,g,b,a});
-        };
-        float gy = textOriginY + firstRenderLine * lineStep - scrollY_;
         float gutterEdge = activePaneLeft + gutter_->width();
         bool gutterHot = mouseX_ >= (int)activePaneLeft && mouseX_ < (int)gutterEdge && mouseY_ >= (int)tbH && mouseY_ < (int)editorBottom;
-        for (size_t ln = firstRenderLine; ln <= lastRenderLine && ln < totalLines(); ++ln) {
-            if (isFolded(ln)) continue;
-            if (gy + lineStep < tbH || gy > editorBottom) { gy += lineStep; continue; }
-            bool foldable = isFoldableLine(ln) || isFoldStart(ln);
-            if (foldable && fadeFold_ && !gutterHot && !isFoldStart(ln)) foldable = false;   // fade_fold_buttons: arrows appear while the mouse is over the gutter
-            if (foldable) {
-                const bool folded = isFoldStart(ln);
+        for (const auto& [index, row] : shown) {
+            const float gy = rowY(index);
+            if (!row.first || row.removed >= 0 || gy + lineStep < tbH || gy > editorBottom) continue;
+            const bool folded = isFoldStart(row.line);
+            if (folded || (isFoldableLine(row.line) && (!fadeFold_ || gutterHot))) {   // fade_fold_buttons: arrows appear while the mouse is over the gutter
                 Shapes::chevron(fv, activePaneLeft + 10.f, gy + lineStep / 2.f, 3.2f, folded ? Shapes::Direction::Right : Shapes::Direction::Down, UiTheme::instance().m(0.62f, 0.64f, 0.67f), folded ? 1.f : 0.7f);
             }
-            if (bookmarks_.count((int)ln)) {
+            if (bookmarks_.count((int)row.line)) {
                 Shapes::circle(fv, gutterEdge - 5.f, gy + lineStep / 2.f, 2.8f, ThemeColor{0.90f, 0.75f, 0.30f, 1.f});
             }
-            gy += lineStep;
         }
         if (!fv.empty()) { GLRenderer::setDrawMode(2); glBindVertexArray(gl_vao()); glBindBuffer(GL_ARRAY_BUFFER, gl_vbo()); glBufferData(GL_ARRAY_BUFFER, fv.size()*sizeof(float), fv.data(), GL_DYNAMIC_DRAW); glBindTexture(GL_TEXTURE_2D, 0); glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(fv.size()/8)); glBindVertexArray(0); GLRenderer::setDrawMode(0); }
     }
@@ -6709,18 +6512,20 @@ void Application::render() {
             caretAlpha = 0.5f + 0.5f * std::cos(phase * 6.2831853f);
         }
     }
+    const ThemeColor caretColor = ThemeEngine::instance().caretColor();
     if (cursorVisible) for (auto& s : selections_) {
-        size_t cl = lineOfPos(s.cursor), ls = lineStartForLine(cl);
-        float cx = drawTextX + fontAtlas().measureText(std::string_view(textBuffer.data()+ls, s.cursor-ls));
-        float cy = textOriginY + cl * lineStep - scrollY_;
+        const size_t caretPos = viCommanding() && s.hasSelection() ? std::min(viCursor_, textBuffer.size()) : s.cursor;
+        const size_t cursorRow = rowOfPos(caretPos);
+        float cx = drawTextX + xInRow(rowAt(cursorRow), caretPos);
+        float cy = rowY(cursorRow);
         if (cy + lineStep < tbH || cy > editorBottom) continue;
         float ct = cy, cb = cy + fontAtlas().ascent() - fontAtlas().descent();
         float cw = caretWide_ ? 4.f : 2.5f;
-        if (caretBlock_ || overwrite_) {
-            float adv = s.cursor < textBuffer.size() && textBuffer[s.cursor] != '\n' ? (float)fontAtlas().getGlyph((uint8_t)textBuffer[s.cursor]).advance : fontAtlas().measureText(" ");
+        if (caretBlock_ || overwrite_ || viCommanding()) {
+            float adv = caretPos < textBuffer.size() && textBuffer[caretPos] != '\n' ? (float)fontAtlas().getGlyph((uint8_t)textBuffer[caretPos]).advance : fontAtlas().measureText(" ");
             cw = std::max(adv, 4.f);
-            addSolid(cx, ct, cx + cw, cb, 0.82f, 0.98f, 1.0f, 0.55f * caretAlpha);
-        } else addSolid(cx, ct, cx + cw, cb, 0.82f, 0.98f, 1.0f, caretAlpha);
+            addSolid(cx, ct, cx + cw, cb, caretColor.r, caretColor.g, caretColor.b, 0.55f * caretAlpha);
+        } else addSolid(cx, ct, cx + cw, cb, caretColor.r, caretColor.g, caretColor.b, caretAlpha);
     }
     if (autoScrollActive_) {
         float x = autoScrollAnchorX_, y = autoScrollAnchorY_;
@@ -6738,9 +6543,9 @@ void Application::render() {
     {
         auto drawBracketBox = [&](size_t pos, float r, float g, float b) {
             if (pos >= textBuffer.size()) return;
-            size_t ln = lineOfPos(pos), ls = lineStartForLine(ln);
-            float bx = drawTextX + fontAtlas().measureText(std::string_view(textBuffer.data()+ls, pos-ls));
-            float by = textOriginY + ln * lineStep - scrollY_;
+            const size_t bracketRow = rowOfPos(pos);
+            float bx = drawTextX + xInRow(rowAt(bracketRow), pos);
+            float by = rowY(bracketRow);
             if (by + lineStep < tbH || by > editorBottom) return;
             float bw = fontAtlas().getGlyph((uint8_t)textBuffer[pos]).advance;
             float ct = by, cb = by + fontAtlas().ascent() - fontAtlas().descent();
@@ -6782,7 +6587,7 @@ void Application::render() {
     // scrollbar
     if (!drawMinimap) {
         float sbX = activePaneRight - mmW - scrollbarW;
-        float contentH = totalLines() * lineStep;
+        float contentH = (float)rowCount() * lineStep;
         float scrollPad = scrollPastEnd_ ? lineStep * 5.f : 0.f;
         float viewH = fwh - tbH - sbH;
         float thumbFrac = (contentH + scrollPad > 0) ? viewH / (contentH + scrollPad) : 1.f;
@@ -6798,6 +6603,8 @@ void Application::render() {
         };
         float thumbW = 6.f;
         float thumbX = sbX + (scrollbarW - thumbW) / 2.f;
+        const auto track = syntax_->backgroundColor();
+        ar(sbX, tbH, sbX + scrollbarW, tbH + viewH, track.r, track.g, track.b, 1.f);
         ThemeColor sbFg = ThemeEngine::instance().fgColor(), sbBg = ThemeEngine::instance().bgColor();
         float mixT = scrollbarDragging_ ? 0.45f : (scrollbarHovered_ ? 0.35f : 0.25f);
         Shapes::roundRect(sv, thumbX, thumbY + 2.f, thumbX + thumbW, thumbY + thumbH - 2.f, thumbW * 0.5f, ThemeColor{sbBg.r + (sbFg.r - sbBg.r) * mixT, sbBg.g + (sbFg.g - sbBg.g) * mixT, sbBg.b + (sbFg.b - sbBg.b) * mixT, 1.f});
@@ -6828,7 +6635,7 @@ void Application::render() {
         bool mmOver = mouseX_ >= (int)mmX && mouseX_ < (int)activePaneRight && mouseY_ >= (int)tbH && mouseY_ < (int)(fwh - sbH - findPanelH);
         minimap_->setMouseOver(mmOver);
         minimap_->updateHoverFade(1.f/60.f);
-        float mmContentH = lineCount * lineStep;
+        float mmContentH = (float)rowCount() * lineStep;
         float mmScrollPad = scrollPastEnd_ ? lineStep * 5.f : 0.f;
         float mmViewH = fwh - tbH - sbH - findPanelH;
         float mmMaxScroll = (mmContentH + mmScrollPad > mmViewH) ? mmContentH + mmScrollPad - mmViewH : 0.f;
@@ -6879,7 +6686,7 @@ void Application::render() {
         glDisable(GL_SCISSOR_TEST);
     }
     { std::lock_guard<std::mutex> lock(gitBranchMutex_); branch = gitBranch_; }
-    const std::string position = caretSummary(currentLine, currentCol);
+    const std::string position = (viOn_ ? std::string(viModeName()) + (viKeys_.empty() ? "" : "  " + viKeys_) + "    " : std::string()) + caretSummary(currentLine, currentCol);
     statusbar_->appendSolidRects(uiFontAtlas(), solidVerts_, fww, fwh, position, branch);
     flushSolid();
     statusbar_->drawText(uiFontAtlas(), fww, fwh, syntax_->languageName(), useTabs_, tabSize_, branch, position);
@@ -7112,9 +6919,9 @@ void Application::render() {
         uiFontAtlas().drawTextClipped(pluginInputPanel_.caption.empty() ? "Input:" : pluginInputPanel_.caption, mainX + 14.f, mainY + 14.f, mainX + 14.f, mainX + mainW - 14.f, 0.88f, 0.88f, 0.90f, 1.f);
         drawInput(fontAtlas(), pluginInputPanel_.text, pluginInputPanel_.cur, pluginInputPanel_.anc, mainX + 16.f, mainY + 41.f, 28.f, mainX + mainW - 16.f, (SDL_GetTicks() / 500) % 2 == 0);
     }
-    const size_t caretLineStart = lineStart(selections_[0].cursor);
-    const float caretListX = drawTextX + fontAtlas().measureText(std::string_view(textBuffer.data() + caretLineStart, selections_[0].cursor - caretLineStart));
-    const float caretListY = textOriginY + lineOfPos(selections_[0].cursor) * lineStep - scrollY_ + fontAtlas().ascent() - fontAtlas().descent() + 4.f;
+    const size_t caretRow = rowOfPos(selections_[0].cursor);
+    const float caretListX = drawTextX + xInRow(rowAt(caretRow), selections_[0].cursor);
+    const float caretListY = rowY(caretRow) + fontAtlas().ascent() - fontAtlas().descent() + 4.f;
     if (!deferPopupDraw_) {
         OpenPopup popup;
         if (!titlebar_->isMenuOpen() && describeOpenPopup(popup, caretListX, caretListY)) drawPopupList(*popup.font, popup.view, popup.rows);
