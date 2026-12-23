@@ -769,8 +769,13 @@ private:
     std::vector<std::string> acItems_;
     int acSelected_ = 0;
     std::string acPrefix_;
+    bool acMember_ = false;   // the caret follows a '.', so plugin completions apply with a short or empty prefix
     size_t acPrefixStart_ = 0;
     void updateAutocomplete();
+    std::vector<std::string> acDocHref_;   // parallel to acItems_: a plugin command link that shows the item's documentation
+    std::string acDocShownFor_;            // the item the documentation was last requested for
+    std::string acDocPending_; uint32_t acDocPendingSince_ = 0;
+    void pollCompletionDoc();
     std::vector<std::string> acInsert_;  // parallel to acItems_: text to insert for plugin completions, empty for plain words
     void requestPluginCompletions();
     void applyPluginCompletions(const nlohmann::json& j);
@@ -875,10 +880,11 @@ private:
     struct PluginPhantom { size_t offset = 0; std::string text; };
     std::map<std::string, std::vector<PluginPhantom>> pluginPhantoms_;  // tab key -> phantoms
     struct PopupLink { std::string text, href; float x0 = 0, y0 = 0, x1 = 0, y1 = 0; };
-    struct PluginPopup { bool active = false; std::string key; size_t offset = 0; std::vector<std::string> lines; uint32_t shownAt = 0; std::vector<PopupLink> links; } pluginPopup_;
+    struct PluginPopup { bool active = false; bool forCompletion = false; std::string key; size_t offset = 0; std::vector<std::string> lines; uint32_t shownAt = 0; std::vector<PopupLink> links; } pluginPopup_;
     bool handlePopupClick(float x, float y);
     void applyPluginPhantoms(const nlohmann::json& j);
     void applyPluginPopup(const nlohmann::json& j);
+    void applyPluginGoto(const nlohmann::json& j, bool byPath);
     void drawPluginPhantoms(float drawTextX, float textOriginY, float lineStep, float top, float bottom, size_t firstLine, size_t lastLine, float clipLeft, float clipRight);
     void drawPluginGutterIcons(float gutterRight, float textOriginY, float lineStep, float top, float bottom, size_t firstLine, size_t lastLine);
     void drawPluginPopup(float drawTextX, float textOriginY, float lineStep, float fww, float fwh);

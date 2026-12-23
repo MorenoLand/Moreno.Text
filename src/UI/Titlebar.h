@@ -85,7 +85,20 @@ private:
     int flyoutRows(size_t count) const { return static_cast<int>(std::min<size_t>(count, static_cast<size_t>(maxFlyoutRows()))); }
     int flyoutFirstRow(size_t count);
     static bool opensFlyout(const TitlebarMenuItem& item) { return !item.children.empty() || (item.label == "Open Recent"); }
-    void closeMenu() { menuOpen_ = false; menuHovered_ = -1; submenuOpen_ = -1; submenuHovered_ = -1; }
+    void closeMenu() { menuOpen_ = false; menuHovered_ = -1; submenuOpen_ = -1; submenuHovered_ = -1; barMode_ = false; barOpen_ = -1; }
+    // The always-visible menu bar: the top-level menus laid out along the title bar. A menu opened from it shows only
+    // its dropdown (barMode_), anchored under its label, instead of the logo button's vertical list.
+    std::vector<float> barX_, barW_;
+    float barRight_ = 36.f;
+    int barHovered_ = -1, barOpen_ = -1;
+    bool barMode_ = false;
+    float barAnchorX_ = 0.f;
+    int barIndexAt(int mx, int my) const;
+    void openBarMenu(int index);
+    // The build button sits left of the window buttons and runs the current build system.
+    float buildX_ = 0.f, buildW_ = 34.f;
+    bool buildHovered_ = false;
+    bool overBuild(int mx, int my) const { return my >= 0 && my < static_cast<int>(height_) && mx >= static_cast<int>(buildX_) && mx < static_cast<int>(buildX_ + buildW_); }
     void drawMenu(class FontAtlas& font);
     bool handleMenuEvent(const SDL_Event& e);
 };

@@ -60,6 +60,7 @@ void Application::firePluginEvent(const char* event, const std::string& key, boo
         if (key.rfind("untitled:", 0) != 0) j["path"] = key;
         j["name"] = openFile_.empty() ? "untitled" : openFile_;
         j["dirty"] = dirty_;
+        j["folders"] = projectRoots();
         j["sel"] = nlohmann::json::array();
         for (auto& s : selections_) j["sel"].push_back({byteToCp(textBuffer, s.anchor), byteToCp(textBuffer, s.cursor)});
         if (withContent && textBuffer.size() <= kMaxEventText) j["content"] = textBuffer;
@@ -257,10 +258,10 @@ void Application::requestPluginCompletions() {
 
 // Merges completions from the plugin host into the autocomplete popup if they still match what is being typed.
 void Application::applyPluginCompletions(const nlohmann::json& j) {
-    if (j.value("key", "") != pluginEventKey(activeTab_) || j.value("prefix", "") != acPrefix_ || acPrefix_.size() < 2) return;
+    if (j.value("key", "") != pluginEventKey(activeTab_) || j.value("prefix", "") != acPrefix_ || (acPrefix_.size() < 2 && !acMember_)) return;
     auto lower = [](std::string s) { for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c))); return s; };
     std::string needle = lower(acPrefix_);
-    std::vector<std::string> items, inserts;
+    std::vector<std::string> items, inserts, hrefs;
     if (j.contains("items") && j["items"].is_array()) {
         for (auto& it : j["items"]) {
             if (!it.is_array() || it.size() < 2) continue;
@@ -271,6 +272,7 @@ void Application::applyPluginCompletions(const nlohmann::json& j) {
             if (at == std::string::npos) continue;
             items.push_back(label);
             inserts.push_back(contents);
+            hrefs.push_back(it.size() > 3 && it[3].is_string() ? it[3].get<std::string>() : std::string());
         }
     }
     if (items.empty()) return;
@@ -279,9 +281,11 @@ void Application::applyPluginCompletions(const nlohmann::json& j) {
             if (std::find(items.begin(), items.end(), acItems_[i]) != items.end()) continue;
             items.push_back(acItems_[i]);
             inserts.push_back(i < acInsert_.size() ? acInsert_[i] : std::string());
+            hrefs.push_back(std::string());
         }
     }
-    if (items.size() > 10) { items.resize(10); inserts.resize(10); }
+    if (items.size() > 10) { items.resize(10); inserts.resize(10); hrefs.resize(10); }
+    acDocHref_ = std::move(hrefs);
     bool wasActive = acActive_;
     acItems_ = std::move(items);
     acInsert_ = std::move(inserts);
@@ -434,6 +438,7 @@ void Application::applyPluginPopup(const nlohmann::json& j) {
     if (j.value("hide", false)) { pluginPopup_.active = false; return; }
     std::string key = j.value("key", "");
     if (key != pluginEventKey(activeTab_)) return;
+    pluginPopup_.forCompletion = acActive_ && !acItems_.empty();
     std::string text = j.value("text", "");
     pluginPopup_.lines.clear();
     size_t pos = 0;
@@ -453,6 +458,58 @@ void Application::applyPluginPopup(const nlohmann::json& j) {
     pluginPopup_.active = !pluginPopup_.lines.empty();
 }
 
+// A plugin opens a real file and/or moves the caret there (go to definition).
+void Application::applyPluginGoto(const nlohmann::json& j, bool byPath) {
+    std::string path = j.value(byPath ? "path" : "key", "");
+    if (path.empty() || path.rfind("untitled:", 0) == 0) return;
+    if (pluginEventKey(activeTab_) != path) openFile(path);
+    if (pluginEventKey(activeTab_) != path || selections_.empty()) return;
+    size_t target = std::string::npos;
+    if (j.contains("point")) target = cpToByte(textBuffer, j.value("point", static_cast<size_t>(0)));
+    else if (j.value("row", 0) > 0) target = lineStartForLine(static_cast<size_t>(j.value("row", 1) - 1)) + static_cast<size_t>(std::max(0, j.value("col", 1) - 1));
+    if (target == std::string::npos) return;
+    target = std::min(target, textBuffer.size());
+    selections_.resize(1);
+    selections_[0].anchor = selections_[0].cursor = target;
+    desiredCursorX_ = -1.f;
+    pluginPopup_.active = false;   // the popup that offered the jump is done
+    ensureCursorVisible();
+}
+
+// While a completion is highlighted, asks plugins for its documentation; the answer arrives as a popup that
+// drawPluginPopup places beside the completion list.
+void Application::pollCompletionDoc() {
+    bool listed = acActive_ && acSelected_ >= 0 && acSelected_ < static_cast<int>(acItems_.size());
+    if (!listed) {
+        if (pluginPopup_.forCompletion) { pluginPopup_.active = false; pluginPopup_.forCompletion = false; }
+        acDocShownFor_.clear(); acDocPending_.clear();
+        return;
+    }
+    const std::string& label = acItems_[acSelected_];
+    std::string href = acSelected_ < static_cast<int>(acDocHref_.size()) ? acDocHref_[acSelected_] : std::string();
+    std::string want = label + "\n" + href;
+    if (want == acDocShownFor_) return;
+    uint32_t now = SDL_GetTicks();
+    if (want != acDocPending_) { acDocPending_ = want; acDocPendingSince_ = now; }
+    if (now - acDocPendingSince_ < 120) return;   // settle first so arrowing through the list does not flood the host
+    acDocShownFor_ = want;
+    if (pluginPopup_.forCompletion) pluginPopup_.active = false;
+    std::string key = pluginEventKey(activeTab_);
+    if (href.empty() || key.empty() || !pluginEventsEnabled_) return;
+    try {
+        nlohmann::json j = {{"type", "view_event"}, {"event", "completion_doc"}, {"key", key}, {"href", href}, {"name", openFile_}, {"dirty", dirty_}, {"sel", nlohmann::json::array()}};
+        if (key.rfind("untitled:", 0) != 0) j["path"] = key;
+        for (auto& s : selections_) j["sel"].push_back({byteToCp(textBuffer, s.anchor), byteToCp(textBuffer, s.cursor)});
+        fs::path bridge = fs::path(paths_.localDir) / "PluginBridge";
+        fs::create_directories(bridge);
+        std::string stem = std::to_string(now) + "-" + std::to_string(pluginEventSeq_++) + "-view_event";
+        fs::path tmp = bridge / (stem + ".tmp");
+        { std::ofstream f(tmp, std::ios::binary | std::ios::trunc); if (!f) return; f << j.dump(); }
+        std::error_code ec;
+        fs::rename(tmp, bridge / (stem + ".request.json"), ec);
+    } catch (...) {}
+}
+
 void Application::drawPluginPopup(float drawTextX, float textOriginY, float lineStep, float fww, float fwh) {
     if (!pluginPopup_.active) return;
     if (pluginPopup_.key != pluginEventKey(activeTab_) || SDL_GetTicks() - pluginPopup_.shownAt > 15000) { pluginPopup_.active = false; return; }
@@ -464,8 +521,19 @@ void Application::drawPluginPopup(float drawTextX, float textOriginY, float line
     float w = 40.f;
     for (auto& l : pluginPopup_.lines) w = std::max(w, fontAtlas().measureText(oneLine(l, 120)) + 20.f);
     float h = static_cast<float>(pluginPopup_.lines.size()) * lineStep + 12.f;
+    bool besideList = pluginPopup_.forCompletion && acActive_ && !acItems_.empty() && !selections_.empty();
+    if (besideList) {   // documentation for the highlighted completion: right of the list, or left when there is no room
+        size_t cur = std::min(selections_[0].cursor, textBuffer.size()), cls = lineStart(cur);
+        float listX = drawTextX + fontAtlas().measureText(std::string_view(textBuffer.data() + cls, cur - cls));
+        float listY = textOriginY + lineOfPos(cur) * lineStep - scrollY_ + fontAtlas().ascent() - fontAtlas().descent() + 4.f;
+        float listW = 220.f;
+        x = listX + listW + 4.f; y = listY;
+        if (x + w > fww - 8.f) x = listX - w - 4.f >= 8.f ? listX - w - 4.f : std::max(8.f, fww - w - 8.f);
+        if (y + h > fwh - 40.f) y = std::max(40.f, fwh - 40.f - h);
+    } else {
     if (x + w > fww - 8.f) x = std::max(8.f, fww - w - 8.f);
     if (y + h > fwh - 40.f) y = std::max(40.f, y - lineStep - h);
+    }
     glDisable(GL_SCISSOR_TEST);
     std::vector<float> box;
     solidRect(box, x - 1.f, y - 1.f, x + w + 1.f, y + h + 1.f, 0.35f, 0.38f, 0.45f, 1.f);
