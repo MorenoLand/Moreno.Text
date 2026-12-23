@@ -201,6 +201,13 @@ void Application::registerCommandHandlers() {
     plain("rename_file", [this] { renameCurrentFile(); });
     plain("exit", [this] { quit(); });
     plain("toggle_vi_mode", [this] { toggleViMode(); });
+    plain("focus_side_bar", [this] { focusSidebar(); });
+    plain("toggle_show_open_files", [this] { toggleOpenFiles(); });
+    plain("toggle_menu", [this] { toggleMenuBar(); });
+    plain("toggle_hex_view", [this] { toggleHexView(); });
+    plain("prompt_open_workspace", [this] { workspaceDialog(false); });
+    plain("save_workspace_as", [this] { workspaceDialog(true); });
+    plain("close_workspace", [this] { closeWorkspace(); });
     plain("prompt_open", [this] { openFileDialog(); });
     plain("prompt_add_folder", [this] { addFolderDialog(); });
     plain("clear_recent_files", [this] { clearRecentFiles(); });

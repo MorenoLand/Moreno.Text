@@ -198,6 +198,6 @@ void Application::revealInSidebar() {
     if (found == std::string::npos) { pluginStatusText_ = openFile_ + " is not in an open folder"; pluginStatusUntil_ = SDL_GetTicks() + 3000; return; }
     sidebarVisible_ = true;
     int h = 0; SDL_GetWindowSize(window_, nullptr, &h);
-    const float rowH = 22.f, top = titlebar_->height() + tabBarH_ + 26.f, viewH = (float)h - top - statusbar_->height(), y = (found - 1) * rowH;
+    const float rowH = 22.f, top = titlebar_->height() + tabBarH_ + 26.f, viewH = (float)h - top - statusbar_->height(), y = sidebarFilesH() + (found - 1) * rowH;
     if (y < sidebarScrollY_ || y + rowH * 2.f > sidebarScrollY_ + viewH) sidebarScrollY_ = std::max(0.f, y - viewH * 0.4f);
 }

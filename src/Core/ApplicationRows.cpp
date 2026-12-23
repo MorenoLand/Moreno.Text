@@ -66,6 +66,7 @@ Application::EditorArea Application::editorArea() {
     const float groupW = std::max(1.f, w - sideW) / static_cast<float>(std::max<size_t>(1, columns));
     EditorArea area;
     area.left = pane.l;
+    area.paneRight = pane.r;
     area.top = pane.t;
     area.right = pane.r - (minimapVisible_ && groupW > 260.f ? std::min(minimap_->width(), std::max(0.f, groupW * 0.18f)) : 10.f);
     area.bottom = pane.b - (pane.b >= areaBottom - 0.5f ? findBarHeight() : 0.f);

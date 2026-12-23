@@ -33,6 +33,7 @@ public:
     bool isCustom() const { return custom_; }
     void setCustom(bool c) { custom_ = c; }
     void setTitle(const std::string& t) { title_ = t; }
+    void setMenuVisible(bool visible) { menuVisible_ = visible; }
     SDL_HitTestResult hitTest(int mx, int my, SDL_Window* window);
     bool isMenuOpen() const { return menuOpen_; }
     void closeMenuPopup() { closeMenu(); }
@@ -93,7 +94,7 @@ private:
     std::vector<float> barX_, barW_;
     float barRight_ = 36.f;
     int barHovered_ = -1, barOpen_ = -1;
-    bool barMode_ = false;
+    bool barMode_ = false, menuVisible_ = true;
     float barAnchorX_ = 0.f;
     int barIndexAt(int mx, int my) const;
     void openBarMenu(int index);

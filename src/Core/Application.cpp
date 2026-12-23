@@ -303,13 +303,16 @@ static bool isBinaryData(std::string_view text) {
     return limit > 0 && controls * 100 > limit;
 }
 
-static std::string binaryHexText(std::string_view data) {
+// Sixteen bytes a row: where they are in the file, their values, and the ones that are readable text.
+static std::string binaryHexText(std::string_view data, uintmax_t base = 0) {
     constexpr char hex[] = "0123456789abcdef";
     size_t count = data.size();
     std::string result;
-    result.reserve((count / 16 + 1) * 41);
+    result.reserve((count / 16 + 1) * 70);
     for (size_t offset = 0; offset < count; offset += 16) {
         size_t lineSize = std::min<size_t>(16, count - offset);
+        for (int shift = 28; shift >= 0; shift -= 4) result += hex[((base + offset) >> shift) & 0xF];
+        result += "  ";
         for (size_t i = 0; i < lineSize; i += 2) {
             if (i) result += ' ';
             unsigned char first = static_cast<unsigned char>(data[offset + i]);
@@ -319,6 +322,8 @@ static std::string binaryHexText(std::string_view data) {
                 result += hex[second >> 4]; result += hex[second & 0xF];
             }
         }
+        result.append(42 - lineSize * 2 - (lineSize + 1) / 2, ' ');
+        for (size_t i = 0; i < lineSize; ++i) { const char c = data[offset + i]; result += c >= 0x20 && c < 0x7F ? c : '.'; }
         result += '\n';
     }
     return result;
@@ -336,7 +341,7 @@ void Application::loadMoreBinaryText() {
     size_t loaded = static_cast<size_t>(file.gcount());
     if (!loaded) { binaryLoadedBytes_ = binaryFileSize_; return; }
     bytes.resize(loaded);
-    textBuffer += binaryHexText(bytes);
+    textBuffer += binaryHexText(bytes, binaryLoadedBytes_);
     binaryLoadedBytes_ += loaded;
     invalidateLineIndex();
     maxLineWidthDirty_ = true;
@@ -991,6 +996,14 @@ bool Application::loadSession() {
     if (!f) return false;
     try {
         auto data = nlohmann::json::parse(f);
+        workspaceFile_ = data.is_object() ? data.value("workspace", std::string()) : std::string();
+        return applySession(data);
+    } catch (...) {
+        return false;
+    }
+}
+bool Application::applySession(const nlohmann::json& data) {
+    try {
         if (!data.is_object() || !data.contains("tabs") || !data["tabs"].is_array()) return false;
         tabs_.clear();
         size_t restoreActive = data.value("active_tab", 0);
@@ -998,10 +1011,12 @@ bool Application::loadSession() {
             if (!item.is_object()) continue;
             std::string path = item.value("path", "");
             std::string hotName = item.value("hot", "");
-            if (!hotName.empty() && fs::path(hotName).filename() == fs::path(hotName)) {
-                std::ifstream hf(fs::path(paths_.localDir) / "hot" / hotName, std::ios::binary);
-                if (hf) {
-                    std::ostringstream hs; hs << hf.rdbuf();
+            {
+                std::ostringstream hs;
+                bool unsaved = false;
+                if (item.contains("text") && item["text"].is_string()) { hs << item["text"].get<std::string>(); unsaved = true; }
+                else if (!hotName.empty() && fs::path(hotName).filename() == fs::path(hotName)) { std::ifstream hf(fs::path(paths_.localDir) / "hot" / hotName, std::ios::binary); if (hf) { hs << hf.rdbuf(); unsaved = true; } }
+                if (unsaved) {
                     TabBuffer tab;
                     tab.text = hs.str();
                     tab.filePath = path;
@@ -1016,7 +1031,7 @@ bool Application::loadSession() {
                         for (auto& r : item["folds"]) if (r.is_array() && r.size() == 2) tab.foldedRegions.insert({r[0].get<int>(), r[1].get<int>()});
                     if (item.contains("bookmarks") && item["bookmarks"].is_array()) for (auto& line : item["bookmarks"]) if (line.is_number_integer()) tab.bookmarks.insert(line.get<int>());
                     tab.savedHash = std::hash<std::string>{}(tab.text);
-                    readUndoStore(tab, path.empty() ? (fs::path(paths_.localDir) / "hot" / (hotName + ".undo")).string() : undoStoreFile(path));
+                    if (!path.empty() || !hotName.empty()) readUndoStore(tab, path.empty() ? (fs::path(paths_.localDir) / "hot" / (hotName + ".undo")).string() : undoStoreFile(path));
                     tabs_.push_back(std::move(tab));
                     if (!path.empty()) rememberRecentFile(path);
                     continue;
@@ -1066,14 +1081,14 @@ bool Application::loadSession() {
             tabs_.push_back(std::move(tab));
             rememberRecentFile(path);
         }
-        if (tabs_.empty()) return false;
-        if (restoreActive >= tabs_.size()) restoreActive = tabs_.size() - 1;
-        loadTab(restoreActive);
-        std::string root = data.value("sidebar_root", "");
+        const bool any = !tabs_.empty();
+        if (any) loadTab(std::min(restoreActive, tabs_.size() - 1));
+        std::string root = data.value("sidebar_root", ""), project = data.value("project", "");
+        if (!project.empty() && fs::exists(project)) { openProjectFile(project); return any; }
         if (!root.empty() && fs::exists(root)) loadFolder(root);
         if (data.contains("extra_folders") && data["extra_folders"].is_array())
             for (auto& extra : data["extra_folders"]) if (extra.is_string()) addFolderToProject(extra.get<std::string>());
-        return true;
+        return any;
     } catch (...) {
         return false;
     }
@@ -1088,6 +1103,9 @@ void Application::saveSession(bool keepHot) {
         data["active_tab"] = 0;
         if (!sidebarRoot_.empty()) data["sidebar_root"] = sidebarRoot_;
         if (!extraFolders_.empty()) { data["extra_folders"] = nlohmann::json::array(); for (auto& extra : extraFolders_) data["extra_folders"].push_back(extra.path); }
+        if (!projectFile_.empty()) data["project"] = projectFile_;
+        if (!workspaceFile_.empty()) data["workspace"] = workspaceFile_;
+        std::map<size_t, const std::string*> unsaved;
         data["tabs"] = nlohmann::json::array();
         // hot exit: unsaved edits and untitled buffers are kept beside the session and restored on launch
         fs::path hotDir = fs::path(paths_.localDir) / "hot";
@@ -1116,6 +1134,7 @@ void Application::saveSession(bool keepHot) {
                 std::string hotName = "tab" + std::to_string(data["tabs"].size()) + ".txt";
                 std::ofstream hf(hotDir / hotName, std::ios::binary);
                 if (hf) { hf << tab.text; item["hot"] = hotName; item["name"] = tab.fileName; }
+                unsaved[data["tabs"].size()] = &tab.text;
             }
             if (keepHot && plain && !tab.preview) {
                 if (!tab.filePath.empty()) writeUndoStore(tab, undoStoreFile(tab.filePath));
@@ -1126,6 +1145,14 @@ void Application::saveSession(bool keepHot) {
         }
         std::ofstream f(fs::path(paths_.localDir) / "session.json", std::ios::binary);
         if (f) f << data.dump(2);
+        if (keepHot && !workspaceFile_.empty()) {
+            data.erase("workspace");
+            for (auto& [index, text] : unsaved) { data["tabs"][index].erase("hot"); data["tabs"][index]["text"] = *text; }
+            const std::string bytes = data.dump(2, ' ', false, nlohmann::json::error_handler_t::replace), part = workspaceFile_ + ".part";
+            { std::ofstream w(part, std::ios::binary | std::ios::trunc); w << bytes; if (!w.flush()) return; }
+            std::error_code ec;
+            fs::rename(part, workspaceFile_, ec);
+        }
     } catch (...) {}
 }
 
@@ -1330,6 +1357,8 @@ void Application::loadCaretSettings() {
     autoCompleteOn_ = settings.get<bool>("auto_complete", true);
     acDelayMs_ = std::max(0, settings.get<int>("auto_complete_delay", 0));
     loadViSetting();
+    openFilesShown_ = settings.get<bool>("side_bar_open_files", true);
+    if (titlebar_) titlebar_->setMenuVisible(settings.get<bool>("menu_visible", true));
     fontAtlas().setLinePadding(static_cast<float>(settings.get<int>("line_padding_top", 0) + settings.get<int>("line_padding_bottom", 0)));
     copyEmpty_ = settings.get<bool>("copy_with_empty_selection", true);
     moveToLimit_ = settings.get<bool>("move_to_limit_on_up_down", false);
@@ -1603,9 +1632,9 @@ void Application::openFile(const std::string& path, bool preview) {
         std::ostringstream ss; ss << f.rdbuf(); text = ss.str();
         fileEncodings_.erase(absPath);
         std::string decoded, encodingName;
-        if (decodeOnOpen(text, decoded, encodingName)) { text = std::move(decoded); fileEncodings_[absPath] = encodingName; }
+        if (!hexPaths_.count(absPath) && decodeOnOpen(text, decoded, encodingName)) { text = std::move(decoded); fileEncodings_[absPath] = encodingName; }
     }
-    bool binaryView = isBinaryData(text);
+    bool binaryView = hexPaths_.count(absPath) || isBinaryData(text);
     uintmax_t binaryFileSize = 0, binaryLoadedBytes = 0;
     if (binaryView) {
         binaryFileSize = fileSize;
@@ -1752,10 +1781,10 @@ void Application::revertFile() {
         std::ostringstream ss; ss << f.rdbuf();
         textBuffer = ss.str();
         fileEncodings_.erase(openFilePath_);
-        { std::string decoded, encodingName; if (decodeOnOpen(textBuffer, decoded, encodingName)) { textBuffer = std::move(decoded); fileEncodings_[openFilePath_] = encodingName; } }
+        { std::string decoded, encodingName; if (!hexPaths_.count(openFilePath_) && decodeOnOpen(textBuffer, decoded, encodingName)) { textBuffer = std::move(decoded); fileEncodings_[openFilePath_] = encodingName; } }
         largeFileGuarded_ = false; largeFileSize_ = 0; largeFileTotalLines_ = 0; largeFileWindowFirstLine_ = 0; largeFileWindowStartByte_ = 0; largeFileWindowEndByte_ = 0; largeFileBuffer_.reset();
     }
-    binaryView_ = isBinaryData(textBuffer);
+    binaryView_ = hexPaths_.count(openFilePath_) || isBinaryData(textBuffer);
     if (binaryView_) { binaryFileSize_ = textBuffer.size(); binaryLoadedBytes_ = std::min<uintmax_t>(textBuffer.size(), 256ull * 1024ull); textBuffer = binaryHexText(std::string_view(textBuffer).substr(0, static_cast<size_t>(binaryLoadedBytes_))); largeFileGuarded_ = false; largeFileSize_ = 0; largeFileTotalLines_ = 0; largeFileWindowFirstLine_ = 0; largeFileWindowStartByte_ = 0; largeFileWindowEndByte_ = 0; largeFileBuffer_.reset(); }
     else { binaryFileSize_ = 0; binaryLoadedBytes_ = 0; }
     invalidateLineIndex(); dirty_ = false; maxLineWidthDirty_ = true; syntaxDirty_ = true; indentsDirty_ = true; selections_.clear(); selections_.emplace_back(std::min(beforeCursor, textBuffer.size()));
@@ -1933,6 +1962,9 @@ void Application::drawSidebar(FontAtlas& font, float windowH, float titlebarH, f
     auto roots = sidebarRoots();
     auto isRoot = [&](const SidebarNode& n) { return std::find(roots.begin(), roots.end(), &n) != roots.end(); };
     for (auto* rt : roots) if (!rt->name.empty()) sidebarContentH_ += rowH;
+    const float filesH = sidebarFilesH();
+    sidebarContentH_ += filesH;
+    y += filesH;
     std::function<void(SidebarNode&)> countNode = [&](SidebarNode& node) {
         if (!isRoot(node)) {
             sidebarContentH_ += rowH;
@@ -1952,8 +1984,11 @@ void Application::drawSidebar(FontAtlas& font, float windowH, float titlebarH, f
     float viewH = windowH - statusbarH - titlebarH - 26.f - hScrollH;
     float maxScroll = std::max(0.f, sidebarContentH_ - viewH);
     if (sidebarScrollY_ > maxScroll) sidebarScrollY_ = maxScroll;
-    // Flat like Sublime's side bar: a dim FOLDERS label, no header band, no bar under the root folder
-    textDraws.push_back({"FOLDERS", 12.f, titlebarH + 5.f, sidebarScale * 0.86f, 0.55f, 0.57f, 0.60f});
+    if (sidebarScrollY_ < 0.f) sidebarScrollY_ = 0.f;
+    // Flat: dim labels, no header band, no bar under the root folder
+    y = titlebarH + 26.f + filesH - sidebarScrollY_;
+    if (!sidebarRoot_.empty()) textDraws.push_back({"FOLDERS", 12.f, titlebarH + 5.f + filesH - sidebarScrollY_, sidebarScale * 0.86f, 0.55f, 0.57f, 0.60f});
+    drawOpenFiles(font, v, [&](const std::string& text, float tx, float ty, float scale, const ThemeColor& c) { textDraws.push_back({text, tx, ty, scale, c.r, c.g, c.b}); }, titlebarH, windowH - statusbarH, sidebarScale);
     auto rowAt = [&](float rowY) { return !sidebarResizing_ && mouseX_ >= 0 && mouseX_ < sidebarWidth_ - 1.f && mouseY_ >= rowY - 3.f && mouseY_ < rowY + rowH - 3.f; };
     auto drawRootHeader = [&](SidebarNode& rt) {
         if (!rt.name.empty() && y + rowH >= titlebarH + 20.f && y <= windowH - statusbarH) {
@@ -2183,6 +2218,7 @@ bool Application::handleSidebarEvent(const SDL_Event& e, float windowH, float ti
         sidebarContextOpen_ = false;
         return true;
     }
+    if (e.type == SDL_MOUSEBUTTONDOWN && e.button.y >= titlebarH && e.button.y <= windowH - statusbarH && clickOpenFile(e, titlebarH)) return true;
     auto openSidebarContext = [&](SidebarNode& node, float mx, float my, bool root) {
         sidebarContextNode_ = node;
         sidebarContextItems_ = sidebarMenuItems(node.folder, root);
@@ -2192,7 +2228,7 @@ bool Application::handleSidebarEvent(const SDL_Event& e, float windowH, float ti
         sidebarContextOpen_ = true;
     };
     auto hitSidebarNode = [&](float my, SidebarNode*& outNode, bool& root) {
-    float rowH = 22.f, y = titlebarH + 26.f - sidebarScrollY_;
+    float rowH = 22.f, y = titlebarH + 26.f + sidebarFilesH() - sidebarScrollY_;
         outNode = nullptr; root = false;
         auto roots = sidebarRoots();
         auto isRoot = [&](const SidebarNode& n) { return std::find(roots.begin(), roots.end(), &n) != roots.end(); };
@@ -2219,7 +2255,7 @@ bool Application::handleSidebarEvent(const SDL_Event& e, float windowH, float ti
         return true;
     }
     if (e.type != SDL_MOUSEBUTTONDOWN || e.button.button != 1 || e.button.x > sidebarWidth_ || e.button.y < titlebarH || e.button.y > windowH - statusbarH) return false;
-    float rowH = 22.f, y = titlebarH + 26.f - sidebarScrollY_, mx = (float)e.button.x, my = (float)e.button.y;
+    float rowH = 22.f, y = titlebarH + 26.f + sidebarFilesH() - sidebarScrollY_, mx = (float)e.button.x, my = (float)e.button.y;
     auto roots = sidebarRoots();
     auto isRoot = [&](const SidebarNode& n) { return std::find(roots.begin(), roots.end(), &n) != roots.end(); };
     std::function<bool(SidebarNode&)> hitNode = [&](SidebarNode& node) -> bool {
@@ -3325,6 +3361,13 @@ static const ExtraPaletteCommand extraPaletteCommands[] = {
     {"Convert Text: ROT13","",[](Application& a){ a.rot13Selection(); }},
     {"Convert Text: Encode HTML Characters","",[](Application& a){ a.encodeHtmlSelection(); }},
     {"Evaluate Sum","",[](Application& a){ a.evaluateSelection(); }},
+    {"Side Bar: Focus","Ctrl+0",[](Application& a){ a.focusSidebar(); }},
+    {"Side Bar: Toggle Open Files","",[](Application& a){ a.toggleOpenFiles(); }},
+    {"View: Toggle Menu","",[](Application& a){ a.toggleMenuBar(); }},
+    {"File: Toggle Hex View","",[](Application& a){ a.toggleHexView(); }},
+    {"Workspace: Open...","",[](Application& a){ a.workspaceDialog(false); }},
+    {"Workspace: Save As...","",[](Application& a){ a.workspaceDialog(true); }},
+    {"Workspace: Close","",[](Application& a){ a.closeWorkspace(); }},
     {"Toggle Vi Mode","",[](Application& a){ a.toggleViMode(); }},
     {"Trim Trailing Whitespace","",[](Application& a){ a.trimTrailingWhitespace(); }},
     {"Open Link","",[](Application& a){ a.openLinkAtCursor(); }},
@@ -5034,7 +5077,9 @@ void Application::handleEvents() {
                 continue;
             }
         }
+        if (sidebarFocus_ && e.type == SDL_MOUSEBUTTONDOWN) sidebarFocus_ = false;
         if (handleSidebarEvent(e, (float)wh, titlebar_->height() + tabBarH_, statusbar_->height())) continue;
+        if (binaryView_) { const EditorArea area = editorArea(); if (handleImageEvent(e, area.left, area.top, area.paneRight, area.bottom)) continue; }
 #ifdef _WIN32
         // A native maximize (Win+Up, snapping to the top edge) would cover the taskbar on a borderless window; use the work area instead.
         if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_MAXIMIZED && e.window.windowID == SDL_GetWindowID(window_)) {
@@ -5498,7 +5543,7 @@ void Application::handleEvents() {
                 sym == SDLK_LALT || sym == SDLK_RALT || sym == SDLK_LGUI || sym == SDLK_RGUI) {
                 continue;
             }
-            if (handleViEvent(e)) continue;
+            if (handleSidebarKey(e) || handleViEvent(e)) continue;
             auto& sel = selections_[0];
             bool shift = mod & KMOD_SHIFT, ctrl = mod & KMOD_CTRL;
             // convert to key string for keybinding dispatch
@@ -5584,6 +5629,7 @@ void Application::handleEvents() {
             if (ctrl && sym == SDLK_q) running_ = false;
             else if (sym == SDLK_ESCAPE) { snippetActive_ = false; autoScrollActive_ = false; if (consoleOpen_) { consoleOpen_ = false; } else { selections_.clear(); selections_.emplace_back(sel.cursor); find_.active = false; goto_.active = false; commandPalette_.active = false; if (pluginInputPanel_.active) finishPluginInputPanel(false); if (pluginQuickPanel_.active) finishPluginQuickPanel(-1); tabDropdownOpen_ = false; acActive_ = false; } }
             else if (ctrl && sym == SDLK_k) { pendingCtrlK_ = true; }
+            else if (ctrl && !shift && !(mod & KMOD_ALT) && sym == SDLK_0) focusSidebar();
             else if (ctrl && shift && sym == SDLK_UP) { swapLineUp(); }
             else if (ctrl && shift && sym == SDLK_DOWN) { swapLineDown(); }
             else if (ctrl && (mod & KMOD_ALT) && sym == SDLK_UP) {
@@ -5756,7 +5802,7 @@ void Application::handleEvents() {
             ensureCursorVisible();
         }
         else if (e.type == SDL_TEXTINPUT) {
-            if (handleViEvent(e)) continue;
+            if (handleSidebarKey(e) || handleViEvent(e)) continue;
             if (overwrite_ && !binaryView_ && selections_.size() == 1 && !selections_[0].hasSelection() &&
                 selections_[0].cursor < textBuffer.size() && textBuffer[selections_[0].cursor] != '\n' && textBuffer[selections_[0].cursor] != '\r') {
                 pushUndo();
@@ -6238,6 +6284,8 @@ void Application::render() {
         }
         piece(done, to, plain, 0);
     };
+    // Bytes are colored by column: their place, their values, their text.
+    auto byteColumns = [](size_t start, size_t end) { return std::vector<SyntaxToken>{{start, std::min<size_t>(8, end - start), 3}, {start + std::min<size_t>(51, end - start), end - start - std::min<size_t>(51, end - start), 2}}; };
     bool externalPopupWindow = useExternalPopupWindow();
     deferPopupDraw_ = externalPopupWindow && (titlebar_->isMenuOpen() || tabDropdownOpen_ || tabContextOpen_ || sidebarContextOpen_ || editorContextOpen_ ||
         statusPopup_ != StatusPopup::None ||
@@ -6294,6 +6342,7 @@ void Application::render() {
         addSolid(paneLeft, tbH, paneRight, fwh - sbH - findPanelH, bg.r, bg.g, bg.b, 1.f);
         addSolid(paneLeft, tbH, paneLeft + gutterW, fwh - sbH - findPanelH, gutterBg.r, gutterBg.g, gutterBg.b, 1.f);
         addSolid(paneRight - 1.f, tbH, paneRight, fwh - sbH, 0.35f, 0.37f, 0.43f, 1.f);
+        if (ImageView* image = imageFor(tab.filePath, tab.binaryView)) { flushSolid(); drawImage(*image, paneLeft, tbH, paneRight - 1.f, fwh - sbH - findPanelH, fwh); continue; }
         flushSolid();
         glEnable(GL_SCISSOR_TEST);
         GLRenderer::scissor((int)paneLeft, (int)sbH, (int)std::max(1.f, paneRight - paneLeft - 1.f), wh - (int)(tbH + sbH));
@@ -6320,7 +6369,7 @@ void Application::render() {
                         std::string lineNo = std::to_string(line + 1);
                         fontAtlas().drawText(lineNo, paneLeft + gutterW - fontAtlas().measureText(lineNo) - 8.f, yPreview, 0.45f, 0.45f, 0.50f, 1.f);
                     }
-                    drawRowText(paneSyntax, preview, tokens, pos + (part ? breaks[part - 1] : 0), part < breaks.size() ? pos + breaks[part] : end, paneTextX + (part ? indent : 0.f), yPreview, paneTextX, paneRight - 8.f);
+                    drawRowText(paneSyntax, preview, tab.binaryView ? byteColumns(pos, end) : tokens, pos + (part ? breaks[part - 1] : 0), part < breaks.size() ? pos + breaks[part] : end, paneTextX + (part ? indent : 0.f), yPreview, paneTextX, paneRight - 8.f);
                 }
             }
             if (end >= preview.size()) break;
@@ -6456,7 +6505,7 @@ void Application::render() {
                 tokens = syntax_->highlightLine(std::string_view(textBuffer.data() + start, end - start), start);
                 parsedLine = row.line;
             }
-            drawRowText(*syntax_, textBuffer, tokens, row.start, row.end, drawTextX + row.indent, ry, textX, editorRight);
+            drawRowText(*syntax_, textBuffer, binaryView_ ? byteColumns(row.start, row.end) : tokens, row.start, row.end, drawTextX + row.indent, ry, textX, editorRight);
         }
     }
     drawPluginPhantoms(drawTextX, textOriginY, lineStep, tbH, editorBottom, firstRenderLine, lastRenderLine, textX, editorRight);
@@ -6641,6 +6690,7 @@ void Application::render() {
         float mmMaxScroll = (mmContentH + mmScrollPad > mmViewH) ? mmContentH + mmScrollPad - mmViewH : 0.f;
         minimap_->draw(fontAtlas(), *syntax_, textBuffer, mmX, textOriginY, fwh - findPanelH, tbH, gutterW, lineStep, scrollY_, mmMaxScroll, mmOver);
     }
+    if (ImageView* image = imageFor(openFilePath_, binaryView_)) { flushSolid(); drawImage(*image, activePaneLeft, tbH, activePaneRight, fwh - sbH - findPanelH, fwh); }
     if (activeRect.b < fwh - windowSbH - 0.5f) addSolid(activePaneLeft, activeRect.b - 1.f, activePaneRight, activeRect.b, 0.35f, 0.37f, 0.43f, 1.f);
     drawPluginPopup(drawTextX, textOriginY, lineStep, fww, fwh);
     tbH = windowTbH; sbH = windowSbH; findPanelH = windowFindPanelH;
@@ -6686,7 +6736,8 @@ void Application::render() {
         glDisable(GL_SCISSOR_TEST);
     }
     { std::lock_guard<std::mutex> lock(gitBranchMutex_); branch = gitBranch_; }
-    const std::string position = (viOn_ ? std::string(viModeName()) + (viKeys_.empty() ? "" : "  " + viKeys_) + "    " : std::string()) + caretSummary(currentLine, currentCol);
+    const ImageView* shownImage = imageFor(openFilePath_, binaryView_);
+    const std::string position = shownImage ? imageSummary(*shownImage, activeRect.r - activeRect.l, activeRect.b - activeRect.t - (activeRect.b < fwh - windowSbH - 0.5f ? 0.f : findPanelH)) : (viOn_ ? std::string(viModeName()) + (viKeys_.empty() ? "" : "  " + viKeys_) + "    " : std::string()) + caretSummary(currentLine, currentCol);
     statusbar_->appendSolidRects(uiFontAtlas(), solidVerts_, fww, fwh, position, branch);
     flushSolid();
     statusbar_->drawText(uiFontAtlas(), fww, fwh, syntax_->languageName(), useTabs_, tabSize_, branch, position);

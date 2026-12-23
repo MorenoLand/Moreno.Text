@@ -8,6 +8,7 @@
     "glew",
     "glm",
     "nlohmann-json",
+    "stb",
     "zlib"
   ]
 }

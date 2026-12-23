@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <nlohmann/json.hpp>
 #include <sstream>
 #include <thread>
 
@@ -127,6 +128,48 @@ int Application::runSelfTest(const std::string& resultPath) {
         vi("$ stops on the last letter", "abc", 0, "$", "abc", 2);
         vi("x then u", "abc", 0, "xu", "abc", 0);
         viOn_ = was; viMode_ = ViMode::Normal; viKeys_.clear();
+    }
+
+    {   // side bar rows, sessions kept in a workspace file, and files shown as bytes
+        const bool wasShown = openFilesShown_, wasVisible = sidebarVisible_;
+        openFilesShown_ = true;
+        const std::vector<SidebarRow> rows = sidebarRows();
+        check("the side bar lists every open file first", rows.size() >= tabs_.size() && rows[0].tab == 0 && rows[tabs_.size() - 1].tab == static_cast<int>(tabs_.size()) - 1);
+        focusSidebar();
+        SDL_Event down{}; down.type = SDL_KEYDOWN; down.key.keysym.sym = SDLK_HOME; handleSidebarKey(down);
+        down.key.keysym.sym = SDLK_DOWN; handleSidebarKey(down);
+        check("arrow keys move through the side bar", sidebarCursor_ == std::min<size_t>(1, sidebarRows().size() - 1));
+        down.key.keysym.sym = SDLK_ESCAPE; handleSidebarKey(down);
+        check("escape leaves the side bar", !sidebarFocus_);
+        openFilesShown_ = wasShown; sidebarVisible_ = wasVisible;
+
+        const std::string localDir = paths_.localDir, workspace = workspaceFile_;
+        const fs::path dir = fs::path(localDir) / "selftest-workspace";
+        const bool noSession = noSession_;
+        std::error_code ec;
+        fs::create_directories(dir, ec);
+        paths_.localDir = dir.string(); workspaceFile_ = (dir / "one.moreno-workspace").string(); noSession_ = false;
+        fresh("not saved anywhere", 4); dirty_ = true;
+        saveSession(true);
+        nlohmann::json saved;
+        { std::ifstream in(workspaceFile_, std::ios::binary); saved = nlohmann::json::parse(in, nullptr, false); }
+        fs::remove_all(dir / "hot", ec);
+        noSession_ = true;
+        const size_t count = tabs_.size();
+        const bool applied = saved.is_object() && applySession(saved);
+        bool found = false;
+        for (const TabBuffer& tab : tabs_) found = found || tab.text == "not saved anywhere";
+        check("a workspace file keeps unsaved text", applied && found, std::to_string(count) + " tabs before, " + std::to_string(tabs_.size()) + " after");
+        const fs::path sample = dir / "sample.txt";
+        { std::ofstream out(sample, std::ios::binary); out << "ABCDEFGHIJKLMNOPq"; }
+        hexPaths_.insert(fs::absolute(sample).string());
+        openFile(sample.string());
+        check("bytes show their place, values and text", textBuffer == "00000000  4142 4344 4546 4748 494a 4b4c 4d4e 4f50  ABCDEFGHIJKLMNOP\n00000010  71" + std::string(39, ' ') + "q\n", textBuffer);
+        toggleHexView();
+        check("toggling the bytes off shows the text", textBuffer == "ABCDEFGHIJKLMNOPq" && !binaryView_, textBuffer);
+        paths_.localDir = localDir; workspaceFile_ = workspace; noSession_ = noSession;
+        fs::remove_all(dir, ec);
+        newBuffer();
     }
 
     fresh("one\ntwo\nthree", 0);
@@ -354,7 +397,7 @@ int Application::runSelfTest(const std::string& resultPath) {
             SDL_Event press{}; press.type = SDL_MOUSEBUTTONDOWN; press.button.button = SDL_BUTTON_LEFT; press.button.clicks = 1; press.button.x = x; press.button.y = top / 2;
             titlebar_->handleEvent(press, window_);
             render();
-            for (int row = 0; row < 16; ++row) {
+            for (int row = 0; row < 26; ++row) {
                 SDL_Event move{}; move.type = SDL_MOUSEMOTION; move.motion.x = x + 20; move.motion.y = top + 14 + 24 * row;
                 titlebar_->handleEvent(move, window_);
                 float px = 0.f, py = 0.f, pw = 0.f, ph = 0.f;

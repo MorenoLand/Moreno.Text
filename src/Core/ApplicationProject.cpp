@@ -267,8 +267,6 @@ std::string Application::encodeForSave(const std::string& path, const std::strin
 
 // ---- Projects ----------------------------------------------------------------------------------
 
-namespace {
-
 void pushRecentProject(const std::string& path) {
     auto& settings = SettingsManager::instance();
     auto recent = settings.get<std::vector<std::string>>("recent_projects", std::vector<std::string>());
@@ -278,8 +276,6 @@ void pushRecentProject(const std::string& path) {
     settings.set("recent_projects", recent);
     settings.save();
 }
-
-}  // namespace
 
 std::vector<std::string> allEncodingNames() {
     std::vector<std::string> names;
@@ -299,6 +295,7 @@ ExcludeRules Application::excludeRulesFor(const std::string& path) const {
 }
 
 void Application::openProjectFile(const std::string& path) {
+    if (fs::path(path).extension() == ".moreno-workspace") { openWorkspace(path); return; }
     json project = readJsonFile(path);
     if (!project.is_object()) { pluginStatusText_ = "Couldn't read the project file"; pluginStatusUntil_ = SDL_GetTicks() + 3000; return; }
     fs::path base = fs::path(path).parent_path();

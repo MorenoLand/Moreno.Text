@@ -108,6 +108,16 @@ int Application::runSnapshots(const std::string& folder) {
     revealInSidebar(); shoot("reveal");
     setLayoutColumns(2); shoot("split"); setLayoutColumns(1);
     minimapVisible_ = false; shoot("no_minimap"); minimapVisible_ = true;
+    focusSidebar(); shoot("side_bar_focus"); sidebarFocus_ = false;
+    titlebar_->setMenuVisible(false); shoot("menu_hidden"); titlebar_->setMenuVisible(true);
+    {
+        const size_t previous = activeTab_;
+        const std::string picture = fs::absolute(fs::path(folder) / "editor.png").string();
+        openFile(picture); shoot("image");
+        if (ImageView* image = imageFor(openFilePath_, binaryView_)) { image->zoom = 4.f; image->panX = 1400.f; image->panY = 900.f; }
+        shoot("image_zoomed"); toggleHexView(); shoot("bytes"); hexPaths_.clear();
+        closeTabNow(activeTab_); switchToTab(previous);
+    }
     toggleFold(lineOfPos(textBuffer.find("{\n"))); selections_[0] = SelRange(lineStartForLine(30), lineStartForLine(33) + 9); shoot("folded"); unfoldAll(); selections_[0] = SelRange(0);
     refreshDiffHunks(true);
     const std::string before = textBuffer;

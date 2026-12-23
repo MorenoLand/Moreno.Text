@@ -36,6 +36,8 @@ struct AppPaths {
     bool portable = false;
 };
 
+struct ThemeColor;
+
 struct SelRange {
     size_t anchor = 0, cursor = 0;
     SelRange() = default;
@@ -449,6 +451,34 @@ public:
     void openInBrowser();
     void openContainingFolder();
     void renameCurrentFile();
+    struct ImageView { unsigned int texture = 0; int width = 0, height = 0; float zoom = 0.f, panX = 0.f, panY = 0.f; bool loaded = false; std::filesystem::file_time_type stamp{}; };
+    static bool isImagePath(const std::string& path);
+    ImageView* imageFor(const std::string& path, bool binary);
+    static float imageZoom(const ImageView& image, float width, float height);
+    void drawImage(ImageView& image, float left, float top, float right, float bottom, float windowH);
+    std::string imageSummary(const ImageView& image, float width, float height) const;
+    bool handleImageEvent(const SDL_Event& e, float left, float top, float right, float bottom);
+    void toggleHexView();
+    std::map<std::string, ImageView> images_;
+    std::set<std::string> hexPaths_;   // files shown as bytes on request
+    bool imageDragging_ = false;
+    struct SidebarRow { int tab = -1; SidebarNode* node = nullptr; SidebarNode* parent = nullptr; float y = 0.f; };
+    std::vector<SidebarRow> sidebarRows();
+    float sidebarFilesH() const;
+    void focusSidebar();
+    void toggleOpenFiles();
+    bool handleSidebarKey(const SDL_Event& e);
+    bool clickOpenFile(const SDL_Event& e, float top);
+    void drawOpenFiles(class FontAtlas& font, std::vector<float>& v, const std::function<void(const std::string&, float, float, float, const ThemeColor&)>& text, float top, float bottom, float scale);
+    bool openFilesShown_ = true, sidebarFocus_ = false;
+    size_t sidebarCursor_ = 0;
+    bool applySession(const nlohmann::json& data);
+    void openWorkspace(const std::string& path);
+    void saveWorkspaceTo(const std::string& path);
+    void closeWorkspace();
+    void workspaceDialog(bool save);
+    std::string workspaceFile_;
+    void toggleMenuBar();
     enum class ViMode { Normal, Insert, Visual, VisualLine };
     struct ViMotion { size_t from = 0, to = 0; bool lines = false, inclusive = false, object = false, jump = false, keepX = false; };
     void loadViSetting();
@@ -917,7 +947,7 @@ private:
     bool wordWrap_ = false;
     // screen rows (see ApplicationRows.cpp): one line can take several, or none while it is folded away
     struct TextRow { size_t line = 0, start = 0, end = 0; float indent = 0.f; bool first = true, last = true; int removed = -1; };   // removed: index into diffOldLines_
-    struct EditorArea { float left = 0, top = 0, right = 0, bottom = 0, textX = 0, originY = 0; };   // the active pane; originY is where the first row starts
+    struct EditorArea { float paneRight = 0, left = 0, top = 0, right = 0, bottom = 0, textX = 0, originY = 0; };   // the active pane; originY is where the first row starts
     using RowKey = std::tuple<size_t, uint64_t, size_t, float, float, std::set<std::pair<int,int>>, std::set<size_t>, uint32_t>;
     std::vector<TextRow> rows_;   // empty while every line is exactly one row
     std::vector<size_t> rowOfLine_;

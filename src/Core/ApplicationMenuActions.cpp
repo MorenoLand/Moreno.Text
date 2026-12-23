@@ -81,6 +81,9 @@ bool Application::menuChecked(const std::string& label) const {
     if (label == "Spell Check") return spellCheck_;
     if (label == "Toggle Bold Text") return fontBold_;
     if (label == "Toggle Side Bar") return sidebarVisible_;
+    if (label == "Toggle Open Files") return openFilesShown_;
+    if (label == "Toggle Hex View") return binaryView_ && hexPaths_.count(openFilePath_) > 0;
+    if (label == "Vi Mode") return viOn_;
     if (label == "Toggle Minimap") return minimapVisible_;
     if (label == "Show Console") return consoleOpen_;
     if (label == "Save All on Build") return SettingsManager::instance().get<bool>("save_all_on_build", true);
