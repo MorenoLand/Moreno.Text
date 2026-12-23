@@ -43,6 +43,7 @@ public:
     bool getMenuFlyoutRect(class FontAtlas& font, SDL_Rect& rect) const;
     void getMenuPopupBounds(class FontAtlas& font, float& x, float& y, float& w, float& h) const;
     void drawMenuPopup(FontAtlas& font, float ox, float oy);
+    bool isSinglePanelMenu() const { return barMode_ && !currentFlyout(); }
 private:
     float height_ = 30.f;
     float buttonSize_ = 46.f;

@@ -230,7 +230,7 @@ void Application::drawEditorHighlights(float drawTextX, float textOriginY, float
         auto it = std::lower_bound(find_.matches.begin(), find_.matches.end(), visibleStart);
         size_t drawn = 0;
         for (; it != find_.matches.end() && *it < visibleEnd && drawn < 400; ++it, ++drawn) {
-            size_t len = find_.regex ? matchLengthAt(*it) : find_.query.size();
+            size_t len = find_.lengths[static_cast<size_t>(it - find_.matches.begin())];
             bool current = static_cast<size_t>(it - find_.matches.begin()) == find_.currentMatch;
             box(*it, *it + len, 0.95f, 0.78f, 0.25f, current ? 0.45f : 0.26f, false);
         }

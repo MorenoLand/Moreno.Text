@@ -1,5 +1,7 @@
 // Sends editor events (load, activate, modify, save, close) to the plugin host so EventListener hooks run on real files.
 #include "Core/Application.h"
+#include "Theme/UiTheme.h"
+#include "UI/Shapes.h"
 #include "Plugin/PluginHost.h"
 #include "UI/Titlebar.h"
 #include "Renderer/FontAtlas.h"
@@ -526,7 +528,7 @@ void Application::drawPluginPopup(float drawTextX, float textOriginY, float line
         size_t cur = std::min(selections_[0].cursor, textBuffer.size()), cls = lineStart(cur);
         float listX = drawTextX + fontAtlas().measureText(std::string_view(textBuffer.data() + cls, cur - cls));
         float listY = textOriginY + lineOfPos(cur) * lineStep - scrollY_ + fontAtlas().ascent() - fontAtlas().descent() + 4.f;
-        float listW = 220.f;
+        float listW = acListWidth();
         x = listX + listW + 4.f; y = listY;
         if (x + w > fww - 8.f) x = listX - w - 4.f >= 8.f ? listX - w - 4.f : std::max(8.f, fww - w - 8.f);
         if (y + h > fwh - 40.f) y = std::max(40.f, fwh - 40.f - h);
@@ -536,8 +538,7 @@ void Application::drawPluginPopup(float drawTextX, float textOriginY, float line
     }
     glDisable(GL_SCISSOR_TEST);
     std::vector<float> box;
-    solidRect(box, x - 1.f, y - 1.f, x + w + 1.f, y + h + 1.f, 0.35f, 0.38f, 0.45f, 1.f);
-    solidRect(box, x, y, x + w, y + h, 0.15f, 0.16f, 0.19f, 1.f);
+    Shapes::panel(box, x - 1.f, y - 1.f, x + w + 1.f, y + h + 1.f, 6.f, UiTheme::instance().surface(), UiTheme::instance().edge());
     flushNow(box);
     for (auto& link : pluginPopup_.links) link.x1 = link.x0;  // rectangles are rebuilt below
     std::vector<bool> used(pluginPopup_.links.size(), false);

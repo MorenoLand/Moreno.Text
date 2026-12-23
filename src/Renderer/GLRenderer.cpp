@@ -141,6 +141,19 @@ void GLRenderer::setDrawMode(int mode) {
     glUniform1i(glGetUniformLocation(s_shaderProgram, "uMode"), mode);
 }
 
+void GLRenderer::drawSolid(std::vector<float>& verts) {
+    if (verts.empty()) return;
+    setDrawMode(2);
+    glBindVertexArray(s_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, s_vbo);
+    glBufferData(GL_ARRAY_BUFFER, verts.size() * sizeof(float), verts.data(), GL_DYNAMIC_DRAW);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(verts.size() / 8));
+    glBindVertexArray(0);
+    setDrawMode(0);
+    verts.clear();
+}
+
 void GLRenderer::scissor(float x, float y, float width, float height) {
     float sx = s_logicalWidth > 0 ? static_cast<float>(s_drawableWidth) / static_cast<float>(s_logicalWidth) : 1.f;
     float sy = s_logicalHeight > 0 ? static_cast<float>(s_drawableHeight) / static_cast<float>(s_logicalHeight) : 1.f;

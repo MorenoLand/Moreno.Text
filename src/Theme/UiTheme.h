@@ -10,11 +10,11 @@ class UiTheme {
 public:
     static UiTheme& instance() { static UiTheme t; return t; }
 
-    ThemeColor titleBar = {0.16f, 0.16f, 0.19f, 1.f};
-    ThemeColor tabBar = {0.25f, 0.25f, 0.28f, 1.f};
-    ThemeColor sideBar = {0.105f, 0.115f, 0.135f, 1.f};
-    ThemeColor sideBarEdge = {0.06f, 0.07f, 0.085f, 1.f};
-    ThemeColor statusBar = {0.15f, 0.15f, 0.18f, 1.f};
+    ThemeColor titleBar = {0.135f, 0.147f, 0.165f, 1.f};
+    ThemeColor tabBar = {0.135f, 0.147f, 0.165f, 1.f};
+    ThemeColor sideBar = {0.135f, 0.147f, 0.165f, 1.f};
+    ThemeColor sideBarEdge = {0.105f, 0.115f, 0.130f, 1.f};
+    ThemeColor statusBar = {0.135f, 0.147f, 0.165f, 1.f};
     std::string name = "Default";
 
     void reset() { *this = UiTheme(); }
@@ -44,6 +44,19 @@ public:
         h /= 6.f;
         return {hue(h + 1.f / 3.f), hue(h), hue(h - 1.f / 3.f), 1.f};
     }
+
+    // One neutral blue-gray ramp for everything drawn on top of the window.
+    ThemeColor surface() const { return m(0.180f, 0.197f, 0.220f); }     // menus, popups, overlays, dialogs
+    ThemeColor edge() const { return m(0.265f, 0.285f, 0.315f); }        // outlines and separators
+    ThemeColor selected() const { return m(0.275f, 0.315f, 0.375f); }    // the highlighted row
+    ThemeColor field() const { return m(0.130f, 0.142f, 0.160f); }       // text inputs
+    ThemeColor button() const { return m(0.245f, 0.268f, 0.300f); }
+    ThemeColor buttonHot() const { return m(0.300f, 0.330f, 0.375f); }
+    ThemeColor label() const { return m(0.85f, 0.86f, 0.88f); }
+    ThemeColor dim() const { return m(0.55f, 0.57f, 0.60f); }
+    ThemeColor scrollThumb() const { return m(0.36f, 0.385f, 0.42f); }
+    ThemeColor accent() const { return m(0.40f, 0.62f, 0.92f); }
+    static ThemeColor inputSelection() { return {0.22f, 0.36f, 0.65f, 1.f}; }
 
     // True while chrome is being drawn; text colors that are plain grays are then inverted on a light chrome.
     static bool& chromeText() { static bool flag = false; return flag; }

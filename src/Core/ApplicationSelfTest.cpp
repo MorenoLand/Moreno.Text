@@ -229,6 +229,28 @@ int Application::runSelfTest(const std::string& resultPath) {
     expect("snippet transform follows typing", "foo Foo f00");
     endSnippet();
 
+    // Replace works on what was matched, not on the length of the pattern.
+    {
+        auto prepare = [&](const char* text, const char* query, const char* with, bool regex) {
+            textBuffer = text; invalidateLineIndex(); selections_.clear(); selections_.emplace_back(0);
+            find_.query = query; find_.replace = with; find_.regex = regex; find_.wholeWord = find_.caseSensitive = find_.preserveCase = find_.inSelection = false;
+            findAllMatches();
+        };
+        prepare("a12345b7c", "\\d+", "#", true); doReplaceAll();
+        expect("regex replace all covers each whole match", "a#b#c");
+        prepare("key=val", "(\\w+)=(\\w+)", "\\2=$1", true); doReplace();
+        expect("regex replace expands groups", "val=key");
+        prepare("one one one", "one", "two", false); doReplace(); doReplace();
+        expect("replace moves on to the next match", "two two one");
+        prepare("foo Foo FOO", "foo", "bar", false); find_.preserveCase = true; doReplaceAll();
+        expect("replace can keep the casing", "bar Bar BAR");
+        prepare("x x x x", "x", "yy", false); selections_[0] = SelRange(2, 5); toggleFindInSelection();
+        check("find in selection limits the matches", find_.matches.size() == 2, std::to_string(find_.matches.size()));
+        doReplaceAll();
+        expect("replace in selection leaves the rest alone", "x yy yy x");
+        find_.preserveCase = find_.inSelection = find_.regex = false; find_.replace.clear();
+    }
+
     // Project symbol scan and find in files need a folder; use a temp tree.
     {
         fs::path dir = fs::temp_directory_path() / "moreno_selftest_tree";

@@ -49,7 +49,7 @@ void Minimap::draw(FontAtlas& font, SyntaxHighlighter& syntax, const std::string
         verts.clear();
     };
     auto miniBg = syntax.minimapBackgroundColor();
-    addRect(originX - 1, top, originX, bottom, miniBg.r * 0.70f, miniBg.g * 0.70f, miniBg.b * 0.70f, 1.f);
+    addRect(originX - 1, top, originX, bottom, miniBg.r * 0.86f, miniBg.g * 0.86f, miniBg.b * 0.86f, 1.f);
     addRect(originX, top, originX + width_, bottom, miniBg.r, miniBg.g, miniBg.b, 1.f);
     flushSolid();
     float y = top + 2.f;
@@ -101,9 +101,7 @@ void Minimap::draw(FontAtlas& font, SyntaxHighlighter& syntax, const std::string
         if (vpTop + vpH > bottom) vpTop = bottom - vpH;
         float a = hoverFade_;
         ThemeColor vp = ThemeEngine::instance().fgColor();
-        addRect(originX, vpTop, originX + width_, vpTop + vpH, vp.r, vp.g, vp.b, a * 0.6f);
-        addRect(originX, vpTop, originX + width_, vpTop + 1, vp.r, vp.g, vp.b, a);
-        addRect(originX, vpTop + vpH - 1, originX + width_, vpTop + vpH, vp.r, vp.g, vp.b, a);
+        addRect(originX, vpTop, originX + width_, vpTop + vpH, vp.r, vp.g, vp.b, 0.08f + std::clamp(a, 0.f, 1.f) * 0.10f);
     }
     flushSolid();
 }

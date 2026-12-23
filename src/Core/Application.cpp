@@ -2,6 +2,8 @@
 #include "Renderer/FontAtlas.h"
 #include "Renderer/GLRenderer.h"
 #include "UI/Titlebar.h"
+#include "UI/PopupList.h"
+#include "UI/Shapes.h"
 #include "UI/MenuBar.h"
 #include "UI/SidebarMenu.h"
 #include "Plugin/PluginHost.h"
@@ -81,7 +83,7 @@ static constexpr const char* kTabContextItems[] = {
     "Split View",
     "",
     "New File",
-    "Open File    Ctrl+O",
+    "Open File\tCtrl+O",
     "",
     "Diff With Current Tab..."
 };
@@ -298,7 +300,7 @@ static int compareCaseInsensitive(const char* a, const char* b) {
 
 static bool useExternalPopupWindow() {
 #ifdef _WIN32
-    return true;
+    return !Application::instance().snapshotMode();
 #else
     return false;
 #endif
@@ -537,6 +539,14 @@ int Application::run(int argc, char** argv) {
             shutdown();
             return code;
         }
+        if (std::string(argv[i]) == "--snapshot") {
+            noSession_ = snapshotMode_ = true;
+            if (i + 2 < argc) { if (fs::is_directory(argv[i + 2])) { loadFolder(fs::absolute(argv[i + 2]).string()); sidebarVisible_ = true; } else openFile(argv[i + 2]); }
+            if (i + 3 < argc) openFile(argv[i + 3]);
+            int code = runSnapshots(argv[i + 1]);
+            shutdown();
+            return code;
+        }
     }
     while (running_) {
         if (warmIdle_) {
@@ -574,6 +584,24 @@ static std::string findMonospaceFont() {
     };
     for (int i = 0; candidates[i]; ++i) if (fs::exists(candidates[i])) return candidates[i];
     return "";
+}
+
+// The face for menus, tabs, the side bar and panels: the system's own interface font.
+static std::string findInterfaceFont() {
+    static const char* candidates[] = {
+#ifdef _WIN32
+        "C:/Windows/Fonts/segoeui.ttf","C:/Windows/Fonts/tahoma.ttf",
+#elif __APPLE__
+        "/System/Library/Fonts/SFNS.ttf","/System/Library/Fonts/Helvetica.ttc",
+#else
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf","/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf","/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf","/usr/share/fonts/TTF/DejaVuSans.ttf",
+#endif
+        nullptr
+    };
+    for (int i = 0; candidates[i]; ++i) if (fs::exists(candidates[i])) return candidates[i];
+    return findMonospaceFont();
 }
 
 static void getWindowSizes(SDL_Window* window, int& logicalW, int& logicalH, int& drawableW, int& drawableH) {
@@ -831,7 +859,8 @@ bool Application::init(int argc, char** argv) {
     if (!GLRenderer::init(w, h, drawableW, drawableH)) return false;
     startupTick("GLRenderer::init done");
     std::string fontPath = findMonospaceFont();
-    if (fontPath.empty() || !fontAtlas().init(fontPath, fontSize_, getWindowBackingScale(window_), fontBold_) || !uiFontAtlas().init(fontPath, 14, getWindowBackingScale(window_), fontBold_)) { fprintf(stderr, "Font init failed\n"); return false; }
+    uiFontAtlas().setProportional(true);
+    if (fontPath.empty() || !fontAtlas().init(fontPath, fontSize_, getWindowBackingScale(window_), fontBold_) || !uiFontAtlas().init(findInterfaceFont(), 14, getWindowBackingScale(window_), false)) { fprintf(stderr, "Font init failed\n"); return false; }
     startupTick("font atlases done");
     titlebar_ = new Titlebar(); titlebar_->init(w);
     gutter_ = new Gutter();
@@ -1323,7 +1352,7 @@ void Application::ensureCursorVisible() {
     float lineStep = fontAtlas().lineHeight();
     float textOriginY = tbH + fontAtlas().ascent() + 5.0f;
     float sbH = statusbar_->height();
-    float findPanelH = find_.active ? (find_.replaceActive ? 62.f : 30.f) : 0.f;
+    float findPanelH = findBarHeight();
     float sidebarOffset = sidebarVisible_ ? sidebarWidth_ : 0.f;
     size_t groupCount = std::max<size_t>(1, editorGroups_.size());
     float groupAreaW = std::max(1.f, (float)ww - sidebarOffset);
@@ -1433,13 +1462,18 @@ size_t Application::textPosAtMouse(float mx, float my) {
 }
 
 void Application::findAllMatches() {
-    find_.matches.clear(); find_.currentMatch = 0;
+    find_.matches.clear(); find_.lengths.clear(); find_.currentMatch = 0;
+    if (find_.inSelection && find_.scopeSize != textBuffer.size()) find_.inSelection = false;   // edited elsewhere: the ranges no longer line up
     if (find_.query.empty()) return;
+    auto add = [&](size_t pos, size_t len) {
+        if (find_.inSelection && std::none_of(find_.scope.begin(), find_.scope.end(), [&](const auto& s) { return pos >= s.first && pos + len <= s.second; })) return;
+        find_.matches.push_back(pos); find_.lengths.push_back(len);
+    };
     if (find_.regex) {
         try {
             std::regex re(find_.query, find_.caseSensitive ? std::regex::ECMAScript : (std::regex::ECMAScript | std::regex::icase));
             for (auto it = std::sregex_iterator(textBuffer.begin(), textBuffer.end(), re); it != std::sregex_iterator(); ++it)
-                find_.matches.push_back((size_t)it->position());
+                add((size_t)it->position(), (size_t)it->length());
         } catch (...) {}
     } else {
         std::string hay = find_.caseSensitive ? textBuffer : std::string(textBuffer);
@@ -1448,35 +1482,106 @@ void Application::findAllMatches() {
             auto tl = [](std::string& s) { for (auto& c : s) c = static_cast<char>(tolower(static_cast<unsigned char>(c))); };
             tl(hay); tl(needle);
         }
+        auto word = [&](size_t p) { return isalnum(static_cast<unsigned char>(textBuffer[p])) || textBuffer[p] == '_'; };
         size_t pos = 0;
         while ((pos = hay.find(needle, pos)) != std::string::npos) {
-            if (find_.wholeWord) {
-                bool lw = (pos == 0 || !isalnum(textBuffer[pos-1]));
-                bool rw = (pos + needle.size() >= textBuffer.size() || !isalnum(textBuffer[pos + needle.size()]));
-                if (!lw || !rw) { pos += needle.size(); continue; }
-            }
-            find_.matches.push_back(pos); pos += needle.size();
+            const size_t end = pos + needle.size();
+            if (!find_.wholeWord || ((pos == 0 || !word(pos - 1)) && (end >= textBuffer.size() || !word(end)))) add(pos, needle.size());
+            pos = end;
         }
     }
+    if (selections_.empty() || find_.matches.empty()) return;
+    size_t next = std::lower_bound(find_.matches.begin(), find_.matches.end(), selections_[0].min()) - find_.matches.begin();
+    find_.currentMatch = next < find_.matches.size() ? next : 0;
+}
+
+// What each match in the range turns into: groups and escapes expanded for a regular expression, then the match's casing if asked for.
+std::vector<std::string> Application::replacementTexts(size_t first, size_t count) const {
+    std::vector<std::string> out(count, find_.replace);
+    if (find_.regex) {
+        std::string format;
+        for (size_t i = 0; i < find_.replace.size(); ++i) {
+            char c = find_.replace[i], next = i + 1 < find_.replace.size() ? find_.replace[i + 1] : 0;
+            if (c != '\\' || !next) { format += c; continue; }
+            ++i;
+            if (next == 'n') format += '\n';
+            else if (next == 't') format += '\t';
+            else if (next == '0') format += "$&";
+            else if (isdigit(static_cast<unsigned char>(next))) { format += '$'; format += next; }
+            else { if (next == '$') format += '$'; format += next; }
+        }
+        try {
+            std::regex re(find_.query, find_.caseSensitive ? std::regex::ECMAScript : (std::regex::ECMAScript | std::regex::icase));
+            for (size_t i = 0; i < count; ++i) {
+                const size_t pos = find_.matches[first + i];
+                std::smatch m;
+                auto flags = std::regex_constants::match_continuous;
+                if (pos > 0) flags |= std::regex_constants::match_prev_avail;
+                if (std::regex_search(textBuffer.begin() + static_cast<std::ptrdiff_t>(pos), textBuffer.end(), m, re, flags)) out[i] = m.format(format);
+            }
+        } catch (...) {}
+    }
+    if (find_.preserveCase) for (size_t i = 0; i < count; ++i) {
+        bool upper = false, lower = false, leading = false, seen = false;
+        for (size_t p = find_.matches[first + i], end = p + find_.lengths[first + i]; p < end; ++p) {
+            const unsigned char c = static_cast<unsigned char>(textBuffer[p]);
+            if (!isalpha(c)) continue;
+            if (!seen) { seen = true; leading = isupper(c) != 0; if (leading) continue; }
+            (isupper(c) ? upper : lower) = true;
+        }
+        if (!seen || (upper && lower)) continue;
+        for (size_t k = 0, letters = 0; k < out[i].size(); ++k) {
+            const unsigned char c = static_cast<unsigned char>(out[i][k]);
+            if (!isalpha(c)) continue;
+            const bool up = leading ? (!lower || letters == 0) : upper;
+            out[i][k] = static_cast<char>(up ? toupper(c) : tolower(c));
+            ++letters;
+        }
+    }
+    return out;
+}
+
+void Application::toggleFindInSelection() {
+    find_.scope.clear();
+    if (!find_.inSelection) for (const auto& s : selections_) if (s.hasSelection()) find_.scope.emplace_back(s.min(), s.max());
+    find_.inSelection = !find_.scope.empty();
+    find_.scopeSize = textBuffer.size();
+    findAllMatches();
 }
 
 void Application::doReplace() {
     if (find_.currentMatch < find_.matches.size()) {
+        const size_t m = find_.matches[find_.currentMatch], len = find_.lengths[find_.currentMatch];
+        const std::string text = replacementTexts(find_.currentMatch, 1)[0];
         pushUndo();
-        size_t m = find_.matches[find_.currentMatch];
-        textBuffer.replace(m, find_.query.size(), find_.replace);
+        textBuffer.replace(m, len, text);
+        for (auto& s : find_.scope) { if (s.first > m) s.first += text.size() - len; if (s.second > m) s.second += text.size() - len; }
+        find_.scopeSize = textBuffer.size();
         invalidateLineIndex();
-        selections_[0].anchor = selections_[0].cursor = m + find_.replace.size();
+        selections_.clear(); selections_.emplace_back(m + text.size());
         dirty_ = true;
         findAllMatches();
     }
 }
 void Application::doReplaceAll() {
     if (find_.matches.empty()) return;
+    const std::vector<std::string> texts = replacementTexts(0, find_.matches.size());
     pushUndo();
-    for (int i = (int)find_.matches.size() - 1; i >= 0; --i)
-        textBuffer.replace(find_.matches[i], find_.query.size(), find_.replace);
+    std::string out;
+    out.reserve(textBuffer.size());
+    std::vector<std::pair<size_t, size_t>> scope = find_.scope;
+    size_t copied = 0;
+    for (size_t i = 0; i < find_.matches.size(); ++i) {
+        const size_t m = find_.matches[i], len = find_.lengths[i];
+        out.append(textBuffer, copied, m - copied); out += texts[i];
+        copied = m + len;
+        for (size_t k = 0; k < scope.size(); ++k) { if (find_.scope[k].first > m) scope[k].first += texts[i].size() - len; if (find_.scope[k].second > m) scope[k].second += texts[i].size() - len; }
+    }
+    out.append(textBuffer, copied, std::string::npos);
+    textBuffer = std::move(out);
+    find_.scope = std::move(scope); find_.scopeSize = textBuffer.size();
     invalidateLineIndex();
+    for (auto& s : selections_) { s.anchor = std::min(s.anchor, textBuffer.size()); s.cursor = std::min(s.cursor, textBuffer.size()); }
     dirty_ = true;
     findAllMatches();
 }
@@ -1887,44 +1992,29 @@ void Application::drawSidebar(FontAtlas& font, float windowH, float titlebarH, f
     float sidebarScale = std::clamp((float)sidebarFontSize_ / 14.f, 0.5f, 1.5f);
     struct SidebarTextDraw { std::string text; float x, y, scale, r, g, b; };
     std::vector<SidebarTextDraw> textDraws;
-    auto addDisclosure = [&](float x, float rowY, bool expanded) {
-        float r = 0.50f, g = 0.54f, b = 0.58f;
-        if (expanded) v.insert(v.end(), {x + 1.f,rowY + 7.f,0,0,r,g,b,1, x + 9.f,rowY + 7.f,0,0,r,g,b,1, x + 5.f,rowY + 12.f,0,0,r,g,b,1});
-        else v.insert(v.end(), {x + 3.f,rowY + 5.f,0,0,r,g,b,1, x + 3.f,rowY + 13.f,0,0,r,g,b,1, x + 8.f,rowY + 9.f,0,0,r,g,b,1});
-    };
+    const auto& ui = UiTheme::instance();
+    const float textDy = 8.f - font.lineHeight() * sidebarScale * 0.5f;   // rows are centered on rowY + 8
+    auto addDisclosure = [&](float x, float rowY, bool expanded) { Shapes::chevron(v, x + 5.f, rowY + 8.f, 3.2f, expanded ? Shapes::Direction::Down : Shapes::Direction::Right, ui.dim()); };
     auto addFolderIcon = [&](float x, float rowY) {
-        addSolidRect(v, x + 1.f, rowY + 3.f, x + 7.f, rowY + 7.f, 0.47f, 0.50f, 0.53f, 1.f);
-        addSolidRect(v, x, rowY + 6.f, x + 13.f, rowY + 16.f, 0.50f, 0.53f, 0.56f, 1.f);
+        const ThemeColor c = ui.m(0.52f, 0.55f, 0.60f);
+        Shapes::roundRect(v, x, rowY + 2.5f, x + 7.f, rowY + 8.f, 1.5f, c);
+        Shapes::roundRect(v, x, rowY + 4.5f, x + 14.f, rowY + 14.f, 1.5f, c);
     };
     auto addFileIcon = [&](float x, float rowY, float r, float g, float b, int kind) {
-        if (kind == 0) {
-            addSolidRect(v, x + 1.f, rowY + 5.f, x + 10.f, rowY + 6.f, r, g, b, 1.f);
-            addSolidRect(v, x + 1.f, rowY + 8.f, x + 8.f, rowY + 9.f, r, g, b, 1.f);
-            addSolidRect(v, x + 1.f, rowY + 11.f, x + 6.f, rowY + 12.f, r, g, b, 1.f);
-            return;
-        }
-        addSolidRect(v, x, rowY + 2.f, x + 10.f, rowY + 16.f, 0.64f, 0.67f, 0.71f, 1.f);
-        addSolidRect(v, x + 1.f, rowY + 3.f, x + 9.f, rowY + 15.f, UIC(0.105f, 0.115f, 0.135f), 1.f);
-        if (kind == 1) {
-            addSolidRect(v, x + 2.f, rowY + 6.f, x + 6.f, rowY + 7.f, r, g, b, 1.f);
-            addSolidRect(v, x + 2.f, rowY + 9.f, x + 6.f, rowY + 10.f, r, g, b, 1.f);
-            addSolidRect(v, x + 2.f, rowY + 11.f, x + 5.f, rowY + 12.f, r, g, b, 1.f);
-        } else if (kind == 2) {
-            v.insert(v.end(), {x + 1.f,rowY + 8.f,0,0,r,g,b,1, x + 4.f,rowY + 5.f,0,0,r,g,b,1, x + 4.f,rowY + 11.f,0,0,r,g,b,1});
-            v.insert(v.end(), {x + 7.f,rowY + 8.f,0,0,r,g,b,1, x + 5.f,rowY + 5.f,0,0,r,g,b,1, x + 5.f,rowY + 11.f,0,0,r,g,b,1});
-        } else if (kind == 3) {
-            addSolidRect(v, x + 2.f, rowY + 6.f, x + 6.f, rowY + 7.f, r, g, b, 1.f);
-            addSolidRect(v, x + 2.f, rowY + 9.f, x + 6.f, rowY + 10.f, r, g, b, 1.f);
-        } else if (kind == 4) {
-            addSolidRect(v, x + 2.f, rowY + 6.f, x + 3.f, rowY + 11.f, r, g, b, 1.f);
-            addSolidRect(v, x + 4.f, rowY + 6.f, x + 5.f, rowY + 11.f, r, g, b, 1.f);
-            addSolidRect(v, x + 6.f, rowY + 6.f, x + 7.f, rowY + 11.f, r, g, b, 1.f);
-            addSolidRect(v, x + 2.f, rowY + 8.f, x + 7.f, rowY + 9.f, r, g, b, 1.f);
-        } else if (kind == 5) {
-            addSolidRect(v, x + 2.f, rowY + 10.f, x + 3.f, rowY + 12.f, r, g, b, 1.f);
-            addSolidRect(v, x + 3.f, rowY + 8.f, x + 4.f, rowY + 10.f, r, g, b, 1.f);
-            addSolidRect(v, x + 4.f, rowY + 6.f, x + 5.f, rowY + 8.f, r, g, b, 1.f);
-            addSolidRect(v, x + 5.f, rowY + 5.f, x + 6.f, rowY + 7.f, r, g, b, 1.f);
+        const ThemeColor c = ui.m(r, g, b);
+        const float cy = rowY + 8.f;
+        if (kind == 1) {          // source: angle brackets
+            Shapes::chevron(v, x + 2.2f, cy, 3.4f, Shapes::Direction::Left, c, 1.f, 1.5f); Shapes::chevron(v, x + 9.8f, cy, 3.4f, Shapes::Direction::Right, c, 1.f, 1.5f);
+        } else if (kind == 2) {   // script: braces drawn as a diamond
+            Shapes::line(v, {x + 6.f, cy - 5.f}, {x + 11.f, cy}, 1.5f, c); Shapes::line(v, {x + 11.f, cy}, {x + 6.f, cy + 5.f}, 1.5f, c);
+            Shapes::line(v, {x + 6.f, cy + 5.f}, {x + 1.f, cy}, 1.5f, c); Shapes::line(v, {x + 1.f, cy}, {x + 6.f, cy - 5.f}, 1.5f, c);
+            Shapes::circle(v, x + 6.f, cy, 1.4f, c);
+        } else if (kind == 4) {   // data: a key and value list
+            for (int i = -1; i <= 1; ++i) { Shapes::circle(v, x + 2.f, cy + i * 4.f, 1.2f, c); Shapes::roundRect(v, x + 5.f, cy + i * 4.f - 0.8f, x + 12.f, cy + i * 4.f + 0.8f, 0.8f, c); }
+        } else if (kind == 5) {   // shell: a prompt
+            Shapes::chevron(v, x + 2.8f, cy - 0.5f, 3.4f, Shapes::Direction::Right, c, 1.f, 1.5f); Shapes::roundRect(v, x + 6.5f, cy + 2.8f, x + 12.f, cy + 4.3f, 0.7f, c);
+        } else {                  // text: lines
+            Shapes::roundRect(v, x + 1.f, cy - 4.8f, x + 11.f, cy - 3.2f, 0.8f, c); Shapes::roundRect(v, x + 1.f, cy - 0.8f, x + 11.f, cy + 0.8f, 0.8f, c); Shapes::roundRect(v, x + 1.f, cy + 3.2f, x + 7.5f, cy + 4.8f, 0.8f, c);
         }
     };
     float rowH = 22.f, y = titlebarH + 26.f - sidebarScrollY_;
@@ -1953,14 +2043,14 @@ void Application::drawSidebar(FontAtlas& font, float windowH, float titlebarH, f
     float maxScroll = std::max(0.f, sidebarContentH_ - viewH);
     if (sidebarScrollY_ > maxScroll) sidebarScrollY_ = maxScroll;
     // Flat like Sublime's side bar: a dim FOLDERS label, no header band, no bar under the root folder
-    textDraws.push_back({"FOLDERS", 12.f, titlebarH + 4.f, sidebarScale * 0.82f, 0.46f, 0.48f, 0.52f});
+    textDraws.push_back({"FOLDERS", 12.f, titlebarH + 5.f, sidebarScale * 0.86f, 0.55f, 0.57f, 0.60f});
     auto rowAt = [&](float rowY) { return !sidebarResizing_ && mouseX_ >= 0 && mouseX_ < sidebarWidth_ - 1.f && mouseY_ >= rowY - 3.f && mouseY_ < rowY + rowH - 3.f; };
     auto drawRootHeader = [&](SidebarNode& rt) {
         if (!rt.name.empty() && y + rowH >= titlebarH + 20.f && y <= windowH - statusbarH) {
-            if (rowAt(y)) addSolidRect(v, 0.f, y - 3.f, sidebarWidth_ - 1.f, y + rowH - 3.f, UIC(0.13f, 0.145f, 0.17f), 1.f);
+            if (rowAt(y)) Shapes::roundRect(v, 4.f, y - 2.f, sidebarWidth_ - 5.f, y + rowH - 4.f, 4.f, ui.selected(), 0.45f);
             addDisclosure(8.f - sidebarScrollX_, y, rt.expanded);
             addFolderIcon(20.f - sidebarScrollX_, y);
-            textDraws.push_back({rt.name, 38.f - sidebarScrollX_, y + 4.f, sidebarScale, 0.93f, 0.93f, 0.95f});
+            textDraws.push_back({rt.name, 40.f - sidebarScrollX_, y + textDy, sidebarScale, 0.93f, 0.93f, 0.95f});
         }
         y += rowH;
     };
@@ -1971,8 +2061,8 @@ void Application::drawSidebar(FontAtlas& font, float windowH, float titlebarH, f
             if (visible) {
                 float x = 8.f + node.depth * 14.f - sidebarScrollX_;
                 bool active = !node.folder && !openFilePath_.empty() && fs::absolute(node.path).string() == fs::absolute(openFilePath_).string();
-                if (active) addSolidRect(v, 0.f, rowY - 3.f, sidebarWidth_ - 1.f, rowY + rowH - 3.f, UIC(0.18f, 0.20f, 0.25f), 1.f);
-                else if (rowAt(rowY)) addSolidRect(v, 0.f, rowY - 3.f, sidebarWidth_ - 1.f, rowY + rowH - 3.f, UIC(0.13f, 0.145f, 0.17f), 1.f);
+                if (active) Shapes::roundRect(v, 4.f, rowY - 2.f, sidebarWidth_ - 5.f, rowY + rowH - 4.f, 4.f, ui.selected(), 0.9f);
+                else if (rowAt(rowY)) Shapes::roundRect(v, 4.f, rowY - 2.f, sidebarWidth_ - 5.f, rowY + rowH - 4.f, 4.f, ui.selected(), 0.45f);
                 float ir = 0.48f, ig = 0.52f, ib = 0.56f;
                 std::string ext = node.extension;
                 int iconKind = 0;
@@ -1995,11 +2085,11 @@ void Application::drawSidebar(FontAtlas& font, float windowH, float titlebarH, f
                 if (node.folder) {
                     addDisclosure(x, rowY, node.expanded);
                     addFolderIcon(x + 12.f, rowY);
-                    labelX = x + 29.f;
+                    labelX = x + 32.f;
                 } else {
                     float glyphX = x + 12.f;   // drawn page icons, not text glyphs, so every row lines up
                     addFileIcon(glyphX, rowY, ir, ig, ib, (!node.name.empty() && node.name[0] == '.') ? 0 : iconKind);
-                    labelX = glyphX + 17.f;
+                    labelX = glyphX + 20.f;
                 }
                 float b = active ? 0.94f : 0.73f;
                 float nr = b, ng = b, nb = b + 0.03f;
@@ -2010,9 +2100,9 @@ void Application::drawSidebar(FontAtlas& font, float windowH, float titlebarH, f
                     else if (state == 'R') { dr = 0.45f; dg = 0.70f; db = 0.92f; }
                     if (!node.folder) { nr = dr; ng = dg; nb = db; }
                     float dotX = sidebarWidth_ - 22.f;
-                    addSolidRect(v, dotX, rowY + 6.f, dotX + 6.f, rowY + 12.f, dr, dg, db, 1.f);
+                    Shapes::circle(v, dotX + 3.f, rowY + 8.f, 2.6f, ThemeColor{dr, dg, db, 1.f});
                 }
-                textDraws.push_back({node.name, labelX, node.folder ? rowY + 3.f : rowY, sidebarScale, nr, ng, nb});
+                textDraws.push_back({node.name, labelX, rowY + textDy, sidebarScale, nr, ng, nb});
             }
         }
         if (node.folder && node.expanded) for (auto& child : node.children) drawNode(child);
@@ -2024,7 +2114,7 @@ void Application::drawSidebar(FontAtlas& font, float windowH, float titlebarH, f
         float trackLeft = sidebarWidth_ - 8.f;
         float thumbX = trackLeft + 2.f;
         (void)trackLeft;   // no track fill: just a slim thumb, so the divider stays easy to see and grab
-        addSolidRect(v, thumbX + 1.f, thumbY, thumbX + 4.f, thumbY + thumbH, UIC(0.30f, 0.31f, 0.34f), 1.f);
+        Shapes::roundRect(v, thumbX, thumbY + 2.f, thumbX + 4.f, thumbY + thumbH - 2.f, 2.f, ui.scrollThumb());
     }
     glEnable(GL_SCISSOR_TEST); GLRenderer::scissor(0, (int)(statusbarH + hScrollH), (int)sidebarWidth_, (int)(windowH - titlebarH - statusbarH - hScrollH));
     if (!v.empty()) {
@@ -2042,8 +2132,7 @@ void Application::drawSidebar(FontAtlas& font, float windowH, float titlebarH, f
         float thumbW = std::max(24.f, trackW * (trackW / sidebarContentW_));
         float thumbX = maxScrollX > 0.f ? (sidebarScrollX_ / maxScrollX) * (trackW - thumbW) : 0.f;
         std::vector<float> scrollbar;
-        addSolidRect(scrollbar, 0.f, trackY, trackW, trackY + hScrollH, UIC(0.105f, 0.105f, 0.125f), 1.f);
-        addSolidRect(scrollbar, thumbX, trackY + 3.f, thumbX + thumbW, trackY + 9.f, UIC(0.37f, 0.37f, 0.37f), 1.f);
+        Shapes::roundRect(scrollbar, thumbX + 3.f, trackY + 5.f, thumbX + thumbW - 1.f, trackY + 9.f, 2.f, ui.scrollThumb());
         GLRenderer::setDrawMode(2); glBindVertexArray(gl_vao()); glBindBuffer(GL_ARRAY_BUFFER, gl_vbo());
         glBufferData(GL_ARRAY_BUFFER, scrollbar.size()*sizeof(float), scrollbar.data(), GL_DYNAMIC_DRAW);
         glBindTexture(GL_TEXTURE_2D, 0); glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(scrollbar.size()/8)); glBindVertexArray(0); GLRenderer::setDrawMode(0);
@@ -2358,6 +2447,7 @@ void Application::ensurePopupWindow() {
         LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
         SetLayeredWindowAttributes(hwnd, RGB(30, 30, 30), 0, LWA_COLORKEY);
+        Platform::setRoundedCorners(hwnd, 4);
     }
 #endif
 }
@@ -2373,15 +2463,19 @@ void Application::shapePopupWindowForMenu() {
     if (!SDL_GetWindowWMInfo(popupWin_, &wmInfo)) return;
     SDL_Rect mainRect{}, submenuRect{}; bool hasSubmenu = false;
     titlebar_->getMenuPanelRects(uiFontAtlas(), 32000, 32000, mainRect, submenuRect, hasSubmenu);
-    HRGN region = CreateRectRgn(mainRect.x + 3, mainRect.y + 3, mainRect.x + mainRect.w + 3, mainRect.y + mainRect.h + 3);
+    const bool single = titlebar_->isSinglePanelMenu();
+    Platform::setRoundedCorners(wmInfo.info.win.window, single ? 4 : 0);
+    if (single) { SetWindowRgn(reinterpret_cast<HWND>(wmInfo.info.win.window), nullptr, TRUE); return; }
+    auto panelRegion = [](const SDL_Rect& r) { return CreateRoundRectRgn(r.x + 3, r.y + 3, r.x + r.w + 3, r.y + r.h + 3, 10, 10); };
+    HRGN region = panelRegion(mainRect);
     if (hasSubmenu && submenuRect.w > 0 && submenuRect.h > 0) {
-        HRGN submenu = CreateRectRgn(submenuRect.x + 3, submenuRect.y + 3, submenuRect.x + submenuRect.w + 3, submenuRect.y + submenuRect.h + 3);
+        HRGN submenu = panelRegion(submenuRect);
         CombineRgn(region, region, submenu, RGN_OR);
         DeleteObject(submenu);
     }
     SDL_Rect flyoutRect{};
     if (titlebar_->getMenuFlyoutRect(uiFontAtlas(), flyoutRect)) {
-        HRGN flyout = CreateRectRgn(flyoutRect.x + 3, flyoutRect.y + 3, flyoutRect.x + flyoutRect.w + 3, flyoutRect.y + flyoutRect.h + 3);
+        HRGN flyout = panelRegion(flyoutRect);
         CombineRgn(region, region, flyout, RGN_OR);
         DeleteObject(flyout);
     }
@@ -2393,7 +2487,9 @@ void Application::clearPopupWindowShape() {
 #ifdef _WIN32
     if (!popupWin_) return;
     SDL_SysWMinfo wmInfo; SDL_VERSION(&wmInfo.version);
-    if (SDL_GetWindowWMInfo(popupWin_, &wmInfo)) SetWindowRgn(reinterpret_cast<HWND>(wmInfo.info.win.window), nullptr, TRUE);
+    if (!SDL_GetWindowWMInfo(popupWin_, &wmInfo)) return;
+    Platform::setRoundedCorners(wmInfo.info.win.window, 4);
+    SetWindowRgn(reinterpret_cast<HWND>(wmInfo.info.win.window), nullptr, TRUE);
 #endif
 }
 
@@ -2831,7 +2927,8 @@ void Application::drawTabBar(FontAtlas& font, float windowW, float titlebarH) {
         solidVerts_.insert(solidVerts_.end(),{x0,y0,0,0,r,g,b,a, x0,y1,0,0,r,g,b,a, x1,y1,0,0,r,g,b,a, x0,y0,0,0,r,g,b,a, x1,y1,0,0,r,g,b,a, x1,y0,0,0,r,g,b,a});
     };
     float barY = titlebarH;
-    float tabTextY = barY + (tabBarH_ - font.lineHeight() * tabScale) * 0.5f + std::clamp(3.f * tabScale, 2.f, 4.f);
+    const auto& ui = UiTheme::instance();
+    float tabTextY = barY + 1.f + (tabBarH_ - font.lineHeight() * tabScale) * 0.5f;
     constexpr float tabStripInset = 8.f;
     constexpr float scrollBtnW = 22.f;
     constexpr float allFilesW = 28.f;
@@ -2846,25 +2943,9 @@ void Application::drawTabBar(FontAtlas& font, float windowW, float titlebarH) {
         return std::max(font.measureText(label) * tabScale + tabTextPadL + tabTextGap + tabActionW + tabActionPadR, 58.f);
     };
     auto roundedTab = [&](float x0, float x1, float r, float g, float b, float a, bool active) {
-        float y0 = barY + 3.f;
-        float y1 = barY + tabBarH_;
-        ar(x0 + 8.f, y0, x1 - 8.f, y0 + 1.f, r, g, b, a);
-        ar(x0 + 5.f, y0 + 1.f, x1 - 5.f, y0 + 2.f, r, g, b, a);
-        ar(x0 + 4.f, y0 + 2.f, x1 - 4.f, y0 + 3.f, r, g, b, a);
-        ar(x0 + 3.f, y0 + 3.f, x1 - 3.f, y0 + 4.f, r, g, b, a);
-        ar(x0 + 2.f, y0 + 4.f, x1 - 2.f, y0 + 5.f, r, g, b, a);
-        ar(x0 + 1.f, y0 + 5.f, x1 - 1.f, y0 + 7.f, r, g, b, a);
-        ar(x0, y0 + 7.f, x1, y1 - 7.f, r, g, b, a);
-        ar(x0 - 1.f, y1 - 7.f, x1 + 1.f, y1 - 5.f, r, g, b, a);
-        ar(x0 - 2.f, y1 - 5.f, x1 + 2.f, y1 - 4.f, r, g, b, a);
-        ar(x0 - 3.f, y1 - 4.f, x1 + 3.f, y1 - 3.f, r, g, b, a);
-        ar(x0 - 4.f, y1 - 3.f, x1 + 4.f, y1 - 2.f, r, g, b, a);
-        ar(x0 - 5.f, y1 - 2.f, x1 + 5.f, y1 - 1.f, r, g, b, a);
-        ar(x0 - 8.f, y1 - 1.f, x1 + 8.f, y1, r, g, b, a);
-        if (active) {
-            ar(x0 + 8.f, y0, x1 - 8.f, y0 + 1.f, std::min(r + 0.08f, 1.f), std::min(g + 0.08f, 1.f), std::min(b + 0.08f, 1.f), 0.65f);
-            ar(x0 - 8.f, y1 - 1.f, x1 + 8.f, y1, r, g, b, a);
-        }
+        const ThemeColor c{r, g, b, 1.f};
+        if (active) Shapes::tab(solidVerts_, x0, barY + 4.f, x1, barY + tabBarH_, 7.f, c, a);
+        else Shapes::roundRect(solidVerts_, x0 + 2.f, barY + 6.f, x1 - 2.f, barY + tabBarH_ - 3.f, 5.f, c, a);
     };
     float totalTabsW = 0.f;
     for (auto& tab : tabs_) {
@@ -2908,11 +2989,11 @@ void Application::drawTabBar(FontAtlas& font, float windowW, float titlebarH) {
         bool groupedTab = false;
         for (auto& group : editorGroups_) if (group.tab == i) { groupedTab = true; break; }
         if (i != activeTab_ && selectedTabs_.count(i)) {
-            roundedTab(tx, tx + tw, UIC(0.27f, 0.33f, 0.46f), 0.85f, false);
+            roundedTab(tx, tx + tw, UIC(0.275f, 0.335f, 0.44f), 0.9f, false);
         } else if (i != activeTab_ && groupedTab) {
-            roundedTab(tx, tx + tw, UIC(0.23f, 0.24f, 0.27f), 0.75f, false);
+            roundedTab(tx, tx + tw, UIC(0.245f, 0.268f, 0.300f), 0.7f, false);
         } else if (i != activeTab_ && i == tabHoverIndex_) {
-            roundedTab(tx, tx + tw, UIC(0.24f, 0.25f, 0.28f), 0.55f, false);
+            roundedTab(tx, tx + tw, UIC(0.245f, 0.268f, 0.300f), 0.85f, false);
         }
         labels.push_back({i, tx, label});
         tx += tw;
@@ -2923,12 +3004,11 @@ void Application::drawTabBar(FontAtlas& font, float windowW, float titlebarH) {
         roundedTab(label.x, label.x + tabWidthForLabel(label.text), bg.r, bg.g, bg.b, 1.f, true);
         break;
     }
-    if (hasOverflow) {
-        for (int i = 0; i < 2; ++i) {
-            float x = scrollAreaX + i * scrollBtnW;
-            ar(x, barY, x + scrollBtnW, barY + tabBarH_, UIC(0.21f, 0.21f, 0.24f), 1.f);
-        }
+    for (size_t k = 0; k + 1 < labels.size(); ++k) {   // hairlines between tabs that sit side by side without a background
+        auto plain = [&](size_t i) { return i != activeTab_ && i != tabHoverIndex_ && !selectedTabs_.count(i); };
+        if (plain(labels[k].index) && plain(labels[k + 1].index)) Shapes::rect(solidVerts_, std::floor(labels[k + 1].x), barY + 12.f, std::floor(labels[k + 1].x) + 1.f, barY + tabBarH_ - 9.f, ui.edge());
     }
+    if (hasOverflow) Shapes::rect(solidVerts_, scrollAreaX - tabStripInset, barY, tabAreaX, barY + tabBarH_, ui.tabBar);
     auto flushTabSolids = [&] {
         if (solidVerts_.empty()) return;
         GLRenderer::setDrawMode(2); glBindVertexArray(gl_vao()); glBindBuffer(GL_ARRAY_BUFFER, gl_vbo());
@@ -2944,13 +3024,12 @@ void Application::drawTabBar(FontAtlas& font, float windowW, float titlebarH) {
             if (previewX < label.x + (tabRight - label.x) * 0.5f) { previewX = label.x; break; }
             previewX = tabRight;
         }
-        ar(previewX - 2.f, barY + 4.f, previewX + 2.f, barY + tabBarH_ - 2.f, 0.34f, 0.68f, 1.f, 1.f);
-        ar(previewX - 5.f, barY + 3.f, previewX + 5.f, barY + 6.f, 0.52f, 0.78f, 1.f, 1.f);
+        Shapes::roundRect(solidVerts_, previewX - 1.5f, barY + 5.f, previewX + 1.5f, barY + tabBarH_ - 3.f, 1.5f, ui.accent());
         flushTabSolids();
     }
     for (auto& label : labels) {
         float lx = label.x;
-        float textBright = (label.index == activeTab_) ? 0.85f : 0.55f;
+        float textBright = label.index == activeTab_ ? 0.92f : (label.index == tabHoverIndex_ ? 0.82f : 0.62f);
         float textY = tabTextY;
         float tw = tabWidthForLabel(label.text);
         float actionCenterX = lx + tw - tabActionPadR - tabActionW * 0.5f;
@@ -2963,35 +3042,27 @@ void Application::drawTabBar(FontAtlas& font, float windowW, float titlebarH) {
             font.drawTextScaledClipped(label.text, lx + tabTextPadL, textY, tabScale, clipLeft, clipRight, textBright, textBright, textBright+0.05f, 1.f);
         }
         bool pluginTab = tabs_[label.index].pluginOwned || tabs_[label.index].filePath.rfind("plugin://view/", 0) == 0;
-        if (true) {
-            float closeBrightness = closeHover ? 0.82f : (pluginTab ? 0.64f : 0.48f);
-            font.drawTextScaled("\xc3\x97", actionCenterX - 4.5f, textY - 0.5f, tabScale * 1.15f, closeBrightness, closeBrightness, closeBrightness + 0.03f, 1.f);
-        } else {
-            if (tabs_[label.index].dirty) font.drawTextScaled("\xe2\x80\xa2", actionCenterX - 4.f, textY + 1.f, tabScale, 0.95f, 0.72f, 0.27f, 1.f);
+        if (actionCenterX > tabAreaX + 4.f && actionCenterX < menuX - 4.f) {
+            const float cy = barY + tabBarH_ * 0.5f + 2.f, bright = closeHover ? 0.95f : (pluginTab || label.index == activeTab_ ? 0.68f : 0.50f);
+            if (closeHover) Shapes::roundRect(solidVerts_, actionCenterX - 8.f, cy - 8.f, actionCenterX + 8.f, cy + 8.f, 4.f, ui.buttonHot());
+            if (tabs_[label.index].dirty && !closeHover) Shapes::circle(solidVerts_, actionCenterX, cy, 3.4f, ThemeColor{0.90f, 0.70f, 0.28f, 1.f}, label.index == activeTab_ ? 1.f : 0.8f);
+            else Shapes::cross(solidVerts_, actionCenterX, cy, 3.4f, ui.m(bright, bright, bright + 0.02f), 1.f, 1.3f);
         }
     }
     flushTabSolids();
-    float controlY = tabTextY;
     tabChevronX_ = std::max(0.f, windowW - 260.f - 4.f);
     if (hasOverflow) {
         float leftBright = tabScrollX_ > 0.f ? 0.78f : 0.38f;
         float rightBright = tabScrollX_ < maxTabScroll ? 0.78f : 0.38f;
         float cy = barY + tabBarH_ * 0.5f + 1.f, lcx = scrollAreaX + scrollBtnW * 0.5f, rcx = scrollAreaX + scrollBtnW * 1.5f;
-        solidVerts_.insert(solidVerts_.end(), {
-            lcx + 3.f, cy - 5.f, 0,0, leftBright, leftBright, leftBright + 0.03f, 1.f,
-            lcx + 3.f, cy + 5.f, 0,0, leftBright, leftBright, leftBright + 0.03f, 1.f,
-            lcx - 3.f, cy,       0,0, leftBright, leftBright, leftBright + 0.03f, 1.f,
-            rcx - 3.f, cy - 5.f, 0,0, rightBright, rightBright, rightBright + 0.03f, 1.f,
-            rcx - 3.f, cy + 5.f, 0,0, rightBright, rightBright, rightBright + 0.03f, 1.f,
-            rcx + 3.f, cy,       0,0, rightBright, rightBright, rightBright + 0.03f, 1.f});
+        Shapes::chevron(solidVerts_, lcx, cy, 4.f, Shapes::Direction::Left, ui.label(), leftBright);
+        Shapes::chevron(solidVerts_, rcx, cy, 4.f, Shapes::Direction::Right, ui.label(), rightBright);
         flushTabSolids();
     }
     bool allFilesHover = mouseX_ >= (int)menuX && mouseX_ < (int)windowW && mouseY_ >= (int)barY && mouseY_ < (int)(barY + tabBarH_);
-    ar(menuX + 3.f, barY + 5.f, windowW - 3.f, barY + tabBarH_ - 5.f,
-       UIC(allFilesHover || tabDropdownOpen_ ? 0.31f : 0.25f, allFilesHover || tabDropdownOpen_ ? 0.34f : 0.25f, allFilesHover || tabDropdownOpen_ ? 0.40f : 0.28f), 1.f);
-    float arrowX = menuX + allFilesW * 0.5f;
-    ThemeColor arrowC = UiTheme::instance().m(0.76f, 0.79f, 0.85f);
-    solidVerts_.insert(solidVerts_.end(), {arrowX - 5.f,controlY + 3.f,0,0,arrowC.r,arrowC.g,arrowC.b,1, arrowX + 5.f,controlY + 3.f,0,0,arrowC.r,arrowC.g,arrowC.b,1, arrowX,controlY + 8.f,0,0,arrowC.r,arrowC.g,arrowC.b,1});
+    const float arrowCy = barY + tabBarH_ * 0.5f + 1.f;
+    if (allFilesHover || tabDropdownOpen_) Shapes::roundRect(solidVerts_, menuX + 2.f, arrowCy - 11.f, windowW - 4.f, arrowCy + 11.f, 4.f, ui.button());
+    Shapes::chevron(solidVerts_, menuX + allFilesW * 0.5f - 1.f, arrowCy, 4.f, Shapes::Direction::Down, ui.label(), allFilesHover ? 1.f : 0.75f);
     flushTabSolids();
     if (!tabDropdownOpen_ && mouseX_ >= (int)menuX && mouseX_ < (int)windowW && mouseY_ >= (int)barY && mouseY_ < (int)(barY + tabBarH_)) {
         std::string tip = "All Files";
@@ -2999,47 +3070,9 @@ void Application::drawTabBar(FontAtlas& font, float windowW, float titlebarH) {
         float tipH = 24.f;
         float tipX = std::clamp(menuX - tipW + allFilesW, 4.f, std::max(4.f, windowW - tipW - 4.f));
         float tipY = barY + tabBarH_ + 4.f;
-        ar(tipX, tipY, tipX + tipW, tipY + tipH, UIC(0.12f, 0.12f, 0.14f), 0.96f);
+        Shapes::panel(solidVerts_, tipX, tipY, tipX + tipW, tipY + tipH, 4.f, ui.surface(), ui.edge());
         flushTabSolids();
-        font.drawTextScaled(tip, tipX + 9.f, tipY + 5.f, tabScale, 0.84f, 0.84f, 0.87f, 1.f);
-    }
-    if (tabDropdownOpen_ && !deferPopupDraw_) {
-        float popW = 260.f, itemH = 24.f, popH = tabs_.size() * itemH + 4.f, popX = tabChevronX_, popY = barY + tabBarH_;;
-        std::vector<float> pv;
-        auto pr = [&](float x0,float y0,float x1,float y1,float r,float g,float b,float a) {
-            pv.insert(pv.end(),{x0,y0,0,0,r,g,b,a, x0,y1,0,0,r,g,b,a, x1,y1,0,0,r,g,b,a, x0,y0,0,0,r,g,b,a, x1,y1,0,0,r,g,b,a, x1,y0,0,0,r,g,b,a});
-        };
-        pr(popX, popY, popX + popW, popY + popH, UIC(0.17f, 0.17f, 0.20f), 0.98f);
-        if (tabDropdownHover_ >= 0 && tabDropdownHover_ < (int)tabs_.size())
-            pr(popX + 2, popY + 2 + tabDropdownHover_ * itemH, popX + popW - 2, popY + 2 + (tabDropdownHover_ + 1) * itemH, UIC(0.25f, 0.30f, 0.45f), 1.f);
-        GLRenderer::setDrawMode(2); glBindVertexArray(gl_vao()); glBindBuffer(GL_ARRAY_BUFFER, gl_vbo());
-        glBufferData(GL_ARRAY_BUFFER, pv.size()*sizeof(float), pv.data(), GL_DYNAMIC_DRAW);
-        glBindTexture(GL_TEXTURE_2D, 0); glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(pv.size()/8)); glBindVertexArray(0); GLRenderer::setDrawMode(0);
-        for (size_t i = 0; i < tabs_.size(); ++i) {
-            std::string label = tabs_[i].fileName.empty() ? "untitled" : tabs_[i].fileName;
-            if (tabs_[i].dirty) label += "\xe2\x80\xa2";
-            float b = i == activeTab_ ? 0.95f : 0.70f;
-            font.drawText(label, popX + 10.f, popY + 6.f + i * itemH, b, b, b + 0.03f, 1.f);
-        }
-    }
-    if (tabContextOpen_ && !deferPopupDraw_) {
-        int itemCount = tabContextIndex_ != activeTab_ ? 14 : 13;
-        float itemH = 24.f, popW = tabContextMenuWidth(font), popH = 4.f + itemCount * itemH;
-        std::vector<float> cv;
-        auto cr = [&](float x0,float y0,float x1,float y1,float r,float g,float b,float a) {
-            cv.insert(cv.end(),{x0,y0,0,0,r,g,b,a, x0,y1,0,0,r,g,b,a, x1,y1,0,0,r,g,b,a, x0,y0,0,0,r,g,b,a, x1,y1,0,0,r,g,b,a, x1,y0,0,0,r,g,b,a});
-        };
-        cr(tabContextX_, tabContextY_, tabContextX_ + popW, tabContextY_ + popH, UIC(0.17f, 0.17f, 0.20f), 0.98f);
-        if (tabContextHover_ >= 0 && kTabContextItems[tabContextHover_][0]) cr(tabContextX_ + 2, tabContextY_ + 2 + tabContextHover_ * itemH, tabContextX_ + popW - 2, tabContextY_ + 2 + (tabContextHover_ + 1) * itemH, UIC(0.25f, 0.30f, 0.45f), 1.f);
-        GLRenderer::setDrawMode(2); glBindVertexArray(gl_vao()); glBindBuffer(GL_ARRAY_BUFFER, gl_vbo());
-        glBufferData(GL_ARRAY_BUFFER, cv.size()*sizeof(float), cv.data(), GL_DYNAMIC_DRAW);
-        glBindTexture(GL_TEXTURE_2D, 0); glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(cv.size()/8)); glBindVertexArray(0); GLRenderer::setDrawMode(0);
-        for (int i = 0; i < itemCount; ++i) {
-            if (!kTabContextItems[i][0]) { std::vector<float> sv; cr(tabContextX_ + 8.f, tabContextY_ + 13.f + i * itemH, tabContextX_ + popW - 8.f, tabContextY_ + 14.f + i * itemH, UIC(0.3f, 0.3f, 0.33f), 1.f); continue; }
-            bool greyed = (i == 2 && tabContextIndex_ >= tabs_.size() - 1) || (i == 3 && tabContextIndex_ == 0);
-            float alpha = greyed ? 0.4f : 1.f;
-            font.drawText(kTabContextItems[i], tabContextX_ + 10.f, tabContextY_ + 6.f + i * itemH, 0.78f * alpha, 0.78f * alpha, 0.82f * alpha, alpha);
-        }
+        font.drawTextScaled(tip, tipX + 9.f, tipY + (tipH - font.lineHeight() * tabScale) * 0.5f, tabScale, 0.84f, 0.84f, 0.87f, 1.f);
     }
 }
 
@@ -3164,8 +3197,8 @@ bool Application::handleTabBarEvent(const SDL_Event& e, float windowW, float tit
         } else { tabHoverIndex_ = (size_t)-1; }
     }
     if (e.type == SDL_MOUSEMOTION && tabContextOpen_) {
-        float mx = (float)e.motion.x, my = (float)e.motion.y, itemH = 24.f, popW = tabContextMenuWidth(fontAtlas());
-        int itemCount = tabContextIndex_ != activeTab_ ? 14 : 13;
+        float mx = (float)e.motion.x, my = (float)e.motion.y, itemH = 24.f, popW = tabContextMenuWidth(uiFontAtlas());
+        int itemCount = tabContextIndex_ != activeTab_ ? 14 : 12;
         float popH = 4.f + itemCount * itemH;
         tabContextHover_ = (mx >= tabContextX_ && mx <= tabContextX_ + popW && my >= tabContextY_ && my <= tabContextY_ + popH) ? (int)((my - tabContextY_ - 2.f) / itemH) : -1;
         if (tabContextHover_ == 7 || tabContextHover_ == 9 || tabContextHover_ == 12) tabContextHover_ = -1;
@@ -3180,8 +3213,8 @@ bool Application::handleTabBarEvent(const SDL_Event& e, float windowW, float tit
     if (e.type == SDL_MOUSEBUTTONDOWN && (e.button.button == 1 || e.button.button == 2 || e.button.button == 3)) {
         float mx = (float)e.button.x, my = (float)e.button.y;
         if (tabContextOpen_) {
-            float itemH = 24.f, popW = tabContextMenuWidth(fontAtlas());
-            int itemCount = tabContextIndex_ != activeTab_ ? 14 : 13;
+            float itemH = 24.f, popW = tabContextMenuWidth(uiFontAtlas());
+            int itemCount = tabContextIndex_ != activeTab_ ? 14 : 12;
             float popH = 4.f + itemCount * itemH;
             if (mx >= tabContextX_ && mx <= tabContextX_ + popW && my >= tabContextY_ && my <= tabContextY_ + popH) {
                 int idx = (int)((my - tabContextY_ - 2.f) / itemH);
@@ -3466,6 +3499,133 @@ static float tabContextMenuWidth(FontAtlas& font) {
         maxTextW = std::max(maxTextW, font.measureText(item));
     }
     return std::clamp(maxTextW + 72.f, 300.f, 520.f);
+}
+
+static constexpr float kOverlayGap = 12.f;   // palettes and panels hang this far below the tabs
+
+struct Application::FindBarLayout {
+    float y = 0, h = 0, fieldH = 24.f, toggleX = 10.f, fieldX = 0, fieldW = 0, row1 = 0, row2 = 0;
+    float buttonX = 0, w1 = 0, w2 = 0, w3 = 0, gap = 6.f, closeX = 0, closeW = 24.f;
+    float x2() const { return buttonX + w1 + gap; }
+    float x3() const { return x2() + w2 + gap; }
+};
+
+Application::FindBarLayout Application::findBarLayout(float windowW, float windowH) const {
+    FindBarLayout l;
+    const bool replace = find_.replaceActive;
+    auto width = [](const char* a, const char* b) { return std::max({60.f, uiFontAtlas().measureText(a) + 24.f, uiFontAtlas().measureText(b) + 24.f}); };
+    l.h = findBarHeight(); l.y = windowH - statusbar_->height() - l.h;
+    l.row1 = l.y + (kFindRowH - l.fieldH) * 0.5f; l.row2 = l.row1 + kFindRowH;
+    l.closeX = windowW - l.closeW - 8.f;
+    l.w1 = replace ? width("Find", "Find All") : width("Find", "Find");
+    l.w2 = replace ? width("Replace", "Replace All") : width("Find Prev", "Find Prev");
+    l.w3 = replace ? 0.f : width("Find All", "Find All");
+    l.fieldX = replace ? 202.f : 184.f;
+    const float actions = l.w1 + l.gap + l.w2 + (replace ? 0.f : l.gap + l.w3);
+    l.fieldW = std::max(150.f, l.closeX - 8.f - actions - 8.f - l.fieldX);
+    l.buttonX = l.fieldX + l.fieldW + 8.f;
+    return l;
+}
+
+// Text in a one-line input: selection, text and caret, vertically centered in the given box.
+static void drawInput(FontAtlas& font, const std::string& text, size_t cur, size_t anc, float x, float y, float h, float right, bool focused) {
+    cur = std::min(cur, text.size()); anc = std::min(anc, text.size());
+    std::vector<float> v;
+    auto at = [&](size_t pos) { return std::min(right, x + font.measureText(std::string_view(text).substr(0, pos))); };
+    if (cur != anc) Shapes::roundRect(v, at(std::min(cur, anc)), y + 3.f, at(std::max(cur, anc)), y + h - 3.f, 2.f, UiTheme::inputSelection());
+    GLRenderer::drawSolid(v);
+    font.drawTextClipped(text, x, y + (h - font.lineHeight()) * 0.5f, x, right, 0.92f, 0.93f, 0.95f, 1.f);
+    if (focused) Shapes::rect(v, std::floor(at(cur)), y + 4.f, std::floor(at(cur)) + 1.f, y + h - 4.f, UiTheme::instance().label());
+    GLRenderer::drawSolid(v);
+}
+
+// A list label with the typed characters brighter than the rest: the whole phrase when it occurs, else each letter in order.
+static void drawMatched(FontAtlas& font, const std::string& label, const std::string& query, float x, float y, float right, bool selected) {
+    const std::string low = lowerCopy(label), q = lowerCopy(query);
+    std::vector<bool> hit(label.size(), false);
+    size_t phrase = q.empty() ? std::string::npos : low.find(q);
+    if (phrase != std::string::npos) std::fill(hit.begin() + static_cast<std::ptrdiff_t>(phrase), hit.begin() + static_cast<std::ptrdiff_t>(phrase + q.size()), true);
+    else {
+        std::vector<size_t> found;
+        size_t at = 0;
+        for (char c : q) { if (c == ' ') continue; at = low.find(c, at); if (at == std::string::npos) { found.clear(); break; } found.push_back(at++); }
+        for (size_t f : found) hit[f] = true;
+    }
+    const float base = selected ? 0.84f : 0.74f;
+    for (size_t i = 0; i < label.size() && x < right;) {
+        size_t j = i + 1;
+        while (j < label.size() && (hit[j] == hit[i] || (static_cast<unsigned char>(label[j]) & 0xC0) == 0x80)) ++j;
+        std::string_view part = std::string_view(label).substr(i, j - i);
+        const float g = hit[i] ? 1.f : (q.empty() && selected ? 0.96f : base);
+        font.drawTextClipped(part, x, y, x - 2.f, right, g, g, std::min(1.f, g + 0.02f), 1.f);
+        x += font.measureText(part);
+        i = j;
+    }
+}
+
+static const char* const kIndentItems[] = {"Indent Using Spaces","Indent Using Tabs","Tab Width: 2","Tab Width: 4","Tab Width: 8","Convert Indentation to Spaces","Convert Indentation to Tabs","Detect Indentation"};
+
+struct Application::OpenPopup {
+    PopupListView view;
+    std::vector<PopupRow> rows;
+    FontAtlas* font = &uiFontAtlas();
+};
+
+float Application::statusPopupWidth() {
+    float w = 240.f;
+    if (statusPopup_ == StatusPopup::Indent) for (const char* item : kIndentItems) w = std::max(w, uiFontAtlas().measureText(item) + 48.f);
+    else for (int i = 0; i < syntaxLangCount; ++i) w = std::max(w, uiFontAtlas().measureText(syntaxLanguages[i]) + 48.f);
+    return w;
+}
+
+float Application::acListWidth() {
+    float w = 220.f;
+    for (const auto& item : acItems_) w = std::max(w, fontAtlas().measureText(item) + 32.f);
+    return std::min(w, 520.f);
+}
+
+// The dropdown, context menu or completion list that is open, in window coordinates.
+bool Application::describeOpenPopup(OpenPopup& popup, float caretX, float caretY) {
+    PopupListView& view = popup.view;
+    auto contextRows = [&](const std::vector<SidebarMenuItem>& items) { for (const auto& item : items) popup.rows.push_back({item.label, "", item.separator}); };
+    if (tabDropdownOpen_) {
+        view.x = tabChevronX_; view.y = titlebar_->height() + tabBarH_; view.w = 260.f; view.textX = 24.f; view.hover = tabDropdownHover_;
+        for (size_t i = 0; i < tabs_.size(); ++i) {
+            PopupRow row{tabs_[i].fileName.empty() ? "untitled" : tabs_[i].fileName};
+            if (tabs_[i].dirty) row.hint = "\xe2\x80\xa2";
+            row.checked = i == activeTab_;
+            popup.rows.push_back(std::move(row));
+        }
+    } else if (tabContextOpen_) {
+        view.x = tabContextX_; view.y = tabContextY_; view.w = tabContextMenuWidth(uiFontAtlas()); view.hover = tabContextHover_;
+        const int count = tabContextIndex_ != activeTab_ ? 14 : 12;
+        for (int i = 0; i < count; ++i) {
+            const std::string text = kTabContextItems[i];
+            const size_t tab = text.find('\t');
+            popup.rows.push_back({text.substr(0, tab), tab == std::string::npos ? std::string() : text.substr(tab + 1), text.empty(), !((i == 2 && tabContextIndex_ + 1 >= tabs_.size()) || (i == 3 && tabContextIndex_ == 0))});
+        }
+    } else if (editorContextOpen_) {
+        view.x = editorContextX_; view.y = editorContextY_; view.w = 260.f; view.hover = editorContextHover_;
+        contextRows(editorContextItems_);
+    } else if (sidebarContextOpen_) {
+        view.x = sidebarContextX_; view.y = sidebarContextY_; view.w = 260.f; view.hover = sidebarContextHover_;
+        contextRows(sidebarContextItems_);
+    } else if (statusPopup_ != StatusPopup::None) {
+        view.x = popupX_; view.y = popupY_; view.w = statusPopupWidth(); view.textX = 26.f;
+        if (statusPopup_ == StatusPopup::Indent) {
+            view.hover = popupSelected_;
+            const bool on[] = {!useTabs_, useTabs_, tabSize_ == 2, tabSize_ == 4, tabSize_ == 8, false, false, false};
+            for (int i = 0; i < 8; ++i) popup.rows.push_back({kIndentItems[i], "", false, true, on[i]});
+        } else {
+            view.first = popupScroll_; view.visible = std::min(syntaxLangCount, 18); view.hover = popupScroll_ + popupSelected_;
+            for (int i = 0; i < syntaxLangCount; ++i) popup.rows.push_back({syntaxLanguages[i], "", false, true, syntax_->languageName() == syntaxLanguages[i]});
+        }
+    } else if (acActive_ && !acItems_.empty()) {
+        view.x = caretX; view.y = caretY; view.w = acListWidth(); view.rowH = 22.f; view.textX = 10.f; view.hover = acSelected_;
+        popup.font = &fontAtlas();
+        for (const auto& item : acItems_) popup.rows.push_back({item});
+    } else return false;
+    return true;
 }
 
 void Application::updateCommandPalette() {
@@ -4270,7 +4430,7 @@ void Application::handleEvents() {
         if (closeConfirmOpen_) {
             int ww, wh; SDL_GetWindowSize(window_, &ww, &wh);
             std::string name = closeConfirmIndex_ < tabs_.size() ? tabs_[closeConfirmIndex_].fileName : openFile_;
-            CloseConfirmLayout dlg = makeCloseConfirmLayout(fontAtlas(), (float)ww, (float)wh, name);
+            CloseConfirmLayout dlg = makeCloseConfirmLayout(uiFontAtlas(), (float)ww, (float)wh, name);
             if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE) { closeConfirmOpen_ = false; continue; }
             if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == 1) {
                 float mx = (float)e.button.x, my = (float)e.button.y;
@@ -4316,27 +4476,25 @@ void Application::handleEvents() {
         }
         if (inputDrag_ && e.type == SDL_MOUSEBUTTONUP) inputDrag_ = 0;
         // find mode input
-        if (!find_.active) findEditorFocus_ = false;   // reopening the panel always starts in its field
+        if (!find_.active) findEditorFocus_ = find_.inSelection = false;   // reopening the panel always starts in its field
         if (find_.active && !findEditorFocus_ && e.type == SDL_KEYDOWN) {
             auto mod = e.key.keysym.mod; auto sym = e.key.keysym.sym;
             if (sym == SDLK_ESCAPE) { find_.active = false; findPanelIsInFiles_ = false; acActive_ = false; continue; }
             if (sym == SDLK_TAB && find_.replaceActive) { findFocus_ = 1 - findFocus_; continue; }
             if (sym == SDLK_RETURN && findPanelIsInFiles_) { runFindInFiles(); continue; }
+            if (sym == SDLK_RETURN && (mod & KMOD_ALT)) { if ((mod & KMOD_CTRL) && find_.replaceActive) doReplaceAll(); else { findAllSelect(); findEditorFocus_ = true; } continue; }
             if (sym == SDLK_RETURN) {
                 if (findFocus_ == 1 && find_.replaceActive) {
                     doReplace();
                 } else if (!find_.matches.empty()) {
-                    if (mod & KMOD_SHIFT) find_.currentMatch = (find_.currentMatch + find_.matches.size() - 1) % find_.matches.size();
-                    else find_.currentMatch = (find_.currentMatch + 1) % find_.matches.size();
-                    selections_[0].anchor = selections_[0].cursor = find_.matches[find_.currentMatch];
-                    ensureCursorVisible();
+                    if (mod & KMOD_SHIFT) findPrevious(); else findNext();
                 }
                 continue;
             }
             if ((mod & KMOD_CTRL) && (sym == SDLK_f || sym == SDLK_h || sym == SDLK_r)) continue;
             if ((mod & KMOD_CTRL) && !(mod & KMOD_ALT) && sym == SDLK_c &&
                 (findFocus_ == 1 && find_.replaceActive ? find_.rCur == find_.rAnc : find_.qCur == find_.qAnc)) { commandCopy(); continue; }   // nothing selected in the box: copy from the editor
-            if (!((mod & KMOD_ALT) && (sym == SDLK_r || sym == SDLK_c || sym == SDLK_w))) {
+            if (!((mod & KMOD_ALT) && (sym == SDLK_r || sym == SDLK_c || sym == SDLK_w || sym == SDLK_a))) {
                 bool inReplace = findFocus_ == 1 && find_.replaceActive;
                 int r = inReplace ? LineEdit::key(find_.replace, find_.rCur, find_.rAnc, e.key) : LineEdit::key(find_.query, find_.qCur, find_.qAnc, e.key);
                 if (r == 2 && !inReplace) findAllMatches();
@@ -4345,6 +4503,7 @@ void Application::handleEvents() {
             if ((mod & KMOD_ALT) && sym == SDLK_r) { find_.regex = !find_.regex; findAllMatches(); continue; }
             if ((mod & KMOD_ALT) && sym == SDLK_c) { find_.caseSensitive = !find_.caseSensitive; findAllMatches(); continue; }
             if ((mod & KMOD_ALT) && sym == SDLK_w) { find_.wholeWord = !find_.wholeWord; findAllMatches(); continue; }
+            if ((mod & KMOD_ALT) && sym == SDLK_a) { find_.preserveCase = !find_.preserveCase; continue; }
             continue;
         }
         if (find_.active && !findEditorFocus_ && e.type == SDL_TEXTINPUT) {
@@ -4581,7 +4740,7 @@ void Application::handleEvents() {
         { int tbww,tbwh; SDL_GetWindowSize(window_,&tbww,&tbwh); if (handleTabBarEvent(e,(float)tbww,titlebar_->height())) continue; }
         if (commandPalette_.active) {
             float ow = std::max(260.f, std::min(560.f, (float)ww - 48.f));
-            float ox = ((float)ww - ow) / 2.f, oy = titlebar_->height() + tabBarH_ + 36.f;
+            float ox = ((float)ww - ow) / 2.f, oy = titlebar_->height() + tabBarH_ + kOverlayGap;
             float rowH = 24.f, listY = oy + 38.f;
             int visibleRows = std::min(12, std::max(0, (int)commandPalette_.results.size() - commandPalette_.scroll));
             float panelH = 38.f + visibleRows * rowH + 4.f;
@@ -4649,20 +4808,6 @@ void Application::handleEvents() {
             }
             if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP || e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEWHEEL) continue;
         }
-        auto statusPopupWidth = [&]() {
-            float popW = 240.f;
-            if (statusPopup_ == StatusPopup::Indent) {
-                const char* indentItems[] = {"Indent Using Spaces","Indent Using Tabs","Tab Width: 2","Tab Width: 4","Tab Width: 8","Convert Indentation to Spaces","Convert Indentation to Tabs","Detect Indentation"};
-                for (auto item : indentItems) popW = std::max(popW, fontAtlas().measureText(item) + 48.f);
-            } else if (statusPopup_ == StatusPopup::Syntax) {
-                int rows = std::min(syntaxLangCount - popupScroll_, 18);
-                for (int row = 0; row < rows; ++row) {
-                    int i = popupScroll_ + row;
-                    if (i >= 0 && i < syntaxLangCount) popW = std::max(popW, fontAtlas().measureText(syntaxLanguages[i]) + 48.f);
-                }
-            }
-            return popW;
-        };
         if (statusPopup_ != StatusPopup::None) {
             if (e.type == SDL_MOUSEMOTION) {
                 int itemCount = (statusPopup_ == StatusPopup::Indent) ? 8 : std::min(syntaxLangCount, 18);
@@ -4724,7 +4869,7 @@ void Application::handleEvents() {
         if (pluginInputPanel_.active &&
             (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP || e.type == SDL_MOUSEMOTION)) {
             float ow = std::max(320.f, std::min(620.f, (float)ww - 48.f));
-            float ox = ((float)ww - ow) / 2.f, oy = titlebar_->height() + tabBarH_ + 36.f;
+            float ox = ((float)ww - ow) / 2.f, oy = titlebar_->height() + tabBarH_ + kOverlayGap;
             float panelH = 84.f;
             if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == 1) {
                 float mx = (float)e.button.x, my = (float)e.button.y;
@@ -4737,7 +4882,7 @@ void Application::handleEvents() {
             (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP || e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEWHEEL)) {
             bool rich = pluginQuickPanel_.rich;
             float ow = rich ? std::max(360.f, std::min(600.f, (float)ww - 96.f)) : std::max(260.f, std::min(560.f, (float)ww - 48.f));
-            float ox = ((float)ww - ow) / 2.f, oy = titlebar_->height() + tabBarH_ + 36.f;
+            float ox = ((float)ww - ow) / 2.f, oy = titlebar_->height() + tabBarH_ + kOverlayGap;
             float rowH = rich ? 66.f : 28.f, headerH = rich ? 42.f : 38.f, listY = oy + headerH;
             int rows = rich ? 4 : 12;
             int visibleRows = std::min(rows, std::max(0, (int)pluginQuickPanel_.results.size() - pluginQuickPanel_.scroll));
@@ -4820,7 +4965,7 @@ void Application::handleEvents() {
         if (commandPalette_.active &&
             (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP || e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEWHEEL)) {
             float ow = std::max(260.f, std::min(560.f, (float)ww - 48.f));
-            float headerH = 38.f, rowH = 24.f, ox = ((float)ww - ow) / 2.f, oy = titlebar_->height() + tabBarH_ + 36.f;
+            float headerH = 38.f, rowH = 24.f, ox = ((float)ww - ow) / 2.f, oy = titlebar_->height() + tabBarH_ + kOverlayGap;
             int total = (int)commandPalette_.results.size(), rows = 12, maxScroll = std::max(0, total - rows);
             float listY = oy + headerH, listH = rows * rowH, trackX = ox + ow - 6.f;
             float thumbH = std::max(20.f, listH * (rows / (float)std::max(1, total)));
@@ -4870,10 +5015,10 @@ void Application::handleEvents() {
             }
         }
         if (goto_.active && e.type == SDL_MOUSEBUTTONDOWN && e.button.button == 1) {
-            float gow = 400.f, gox = ((float)ww - gow) / 2.f, goy = titlebar_->height() + tabBarH_ + 20.f;
+            float gow = gotoPanelWidth((float)ww), gox = ((float)ww - gow) / 2.f, goy = titlebar_->height() + tabBarH_ + kOverlayGap;
             float mx = (float)e.button.x, my = (float)e.button.y;
-            if (mx >= gox && mx < gox + gow && my >= goy && my < goy + 28.f) {
-                inputDragX_ = gox + 8.f + fontAtlas().measureText("Goto: ");
+            if (mx >= gox && mx < gox + gow && my >= goy && my < goy + 38.f) {
+                inputDragX_ = gox + 14.f;
                 size_t pos = LineEdit::offsetAtX(goto_.query, mx - inputDragX_, [&](const std::string& s) { return fontAtlas().measureText(s); });
                 if (e.button.clicks >= 2) LineEdit::selectWordAt(goto_.query, pos, goto_.cur, goto_.anc);
                 else { goto_.cur = pos; if (!(SDL_GetModState() & KMOD_SHIFT)) goto_.anc = pos; inputDrag_ = 4; }
@@ -4885,36 +5030,18 @@ void Application::handleEvents() {
             continue;
         }
         if (find_.active && e.type == SDL_MOUSEBUTTONDOWN && e.button.button == 1) {
-            float sbH = statusbar_->height();
-            float rowH = 28.f, barH = find_.replaceActive ? rowH * 2.f : rowH;
-            float barY = (float)wh - sbH - barH;
+            const FindBarLayout l = findBarLayout((float)ww, (float)wh);
+            const float barY = l.y, barH = l.h;
             float mx = (float)e.button.x, my = (float)e.button.y;
             findEditorFocus_ = !(my >= barY && my < barY + barH);   // a click in the editor hands the keyboard back to it
             if (my >= barY && my < barY + barH) {
-                float panelW = (float)ww;
-                float fieldH = 24.f;
-                float toggleX = 18.f;
-                float findLabelX = find_.replaceActive ? 186.f : 154.f;
-                float fieldX = findLabelX + 48.f;
-                float closeButtonW = 24.f;
-                float closeX = panelW - closeButtonW - 8.f;
-                auto bw = [&](const char* text) { return std::max(54.f, fontAtlas().measureText(text) + 28.f); };
-                float findW = bw("Find");
-                float findPrevW = bw("Find Prev");
-                float findAllW = bw("Find All");
-                float replaceW = bw("Replace");
-                float replaceAllW = bw("Replace All");
-                float gap = 1.f;
-                float replaceLeftW = std::max(findW, findAllW);
-                float replaceColumnW = std::max(replaceW, replaceAllW);
-                float actionW = find_.replaceActive ? replaceLeftW + gap + replaceColumnW : findW + gap + findPrevW + gap + findAllW;
-                float fieldW = std::max(150.f, closeX - fieldX - actionW - 10.f);
-                float fy = barY + 2.f;
-                float findButtonX = fieldX + fieldW + 8.f;
+                const float fieldH = l.fieldH, toggleX = l.toggleX, fieldX = l.fieldX, fieldW = l.fieldW, fy = l.row1, findButtonX = l.buttonX, closeX = l.closeX, closeButtonW = l.closeW;
+                const float findW = l.w1, findAllW = l.w3;
                 auto inRect = [&](float x, float y, float w, float h) { return mx >= x && mx < x + w && my >= y && my < y + h; };
                 if (inRect(toggleX, fy, 28.f, fieldH)) { find_.regex = !find_.regex; findAllMatches(); continue; }
-                if (inRect(toggleX + 34.f, fy, 28.f, fieldH)) { find_.caseSensitive = !find_.caseSensitive; findAllMatches(); continue; }
-                if (inRect(toggleX + 68.f, fy, 28.f, fieldH)) { find_.wholeWord = !find_.wholeWord; findAllMatches(); continue; }
+                if (inRect(toggleX + 32.f, fy, 28.f, fieldH)) { find_.caseSensitive = !find_.caseSensitive; findAllMatches(); continue; }
+                if (inRect(toggleX + 64.f, fy, 28.f, fieldH)) { find_.wholeWord = !find_.wholeWord; findAllMatches(); continue; }
+                if (inRect(toggleX + 96.f, fy, 28.f, fieldH)) { toggleFindInSelection(); continue; }
                 auto placeCaret = [&](int which, std::string& text, size_t& cur, size_t& anc) {
                     inputDragX_ = fieldX + 6.f;
                     size_t pos = LineEdit::offsetAtX(text, mx - inputDragX_, [&](const std::string& s) { return fontAtlas().measureText(s); });
@@ -4922,50 +5049,16 @@ void Application::handleEvents() {
                     else { cur = pos; if (!(SDL_GetModState() & KMOD_SHIFT)) anc = pos; inputDrag_ = which; }
                 };
                 if (inRect(fieldX, fy, fieldW, fieldH)) { findFocus_ = 0; placeCaret(1, find_.query, find_.qCur, find_.qAnc); continue; }
-                if (inRect(findButtonX, fy, find_.replaceActive ? replaceLeftW : findW, fieldH)) {
-                    if (!find_.matches.empty()) {
-                        find_.currentMatch = (find_.currentMatch + 1) % find_.matches.size();
-                        selections_[0].anchor = selections_[0].cursor = find_.matches[find_.currentMatch];
-                        ensureCursorVisible();
-                    }
-                    continue;
-                }
-                if (!find_.replaceActive && inRect(findButtonX + findW + gap, fy, findPrevW, fieldH)) {
-                    if (!find_.matches.empty()) {
-                        find_.currentMatch = (find_.currentMatch + find_.matches.size() - 1) % find_.matches.size();
-                        selections_[0].anchor = selections_[0].cursor = find_.matches[find_.currentMatch];
-                        ensureCursorVisible();
-                    }
-                    continue;
-                }
-                if (find_.replaceActive && inRect(findButtonX + replaceLeftW + gap, fy, replaceColumnW, fieldH)) { doReplace(); continue; }
-                if (!find_.replaceActive && inRect(findButtonX + findW + gap + findPrevW + gap, fy, findAllW, fieldH)) {
-                    if (!find_.matches.empty()) {
-                        selections_.clear();
-                        size_t qLen = std::max<size_t>(1, find_.query.size());
-                        for (size_t m : find_.matches) selections_.emplace_back(m, std::min(textBuffer.size(), m + qLen));
-                        find_.currentMatch = 0;
-                        ensureCursorVisible();
-                    }
-                    continue;
-                }
+                if (inRect(findButtonX, fy, findW, fieldH)) { findNext(); continue; }
+                if (inRect(l.x2(), fy, l.w2, fieldH)) { if (find_.replaceActive) doReplace(); else findPrevious(); continue; }
+                if (!find_.replaceActive && inRect(l.x3(), fy, findAllW, fieldH)) { findAllSelect(); findEditorFocus_ = true; continue; }
                 if (inRect(closeX, fy, closeButtonW, fieldH)) { find_.active = false; continue; }
                 if (find_.replaceActive) {
-                    float rfy = barY + rowH + 2.f;
-                    if (inRect(toggleX, rfy, 28.f, fieldH)) continue;
-                    if (inRect(toggleX + 34.f, rfy, 28.f, fieldH)) continue;
+                    const float rfy = l.row2;
+                    if (inRect(toggleX, rfy, 28.f, fieldH)) { find_.preserveCase = !find_.preserveCase; continue; }
                     if (inRect(fieldX, rfy, fieldW, fieldH)) { findFocus_ = 1; placeCaret(2, find_.replace, find_.rCur, find_.rAnc); continue; }
-                    if (inRect(findButtonX, rfy, replaceLeftW, fieldH)) {
-                        if (!find_.matches.empty()) {
-                            selections_.clear();
-                            size_t qLen = std::max<size_t>(1, find_.query.size());
-                            for (size_t m : find_.matches) selections_.emplace_back(m, std::min(textBuffer.size(), m + qLen));
-                            find_.currentMatch = 0;
-                            ensureCursorVisible();
-                        }
-                        continue;
-                    }
-                    if (inRect(findButtonX + replaceLeftW + gap, rfy, replaceColumnW, fieldH)) { doReplaceAll(); continue; }
+                    if (inRect(findButtonX, rfy, findW, fieldH)) { findAllSelect(); findEditorFocus_ = true; continue; }
+                    if (inRect(l.x2(), rfy, l.w2, fieldH)) { doReplaceAll(); continue; }
                 }
                 continue;
             }
@@ -5065,7 +5158,7 @@ void Application::handleEvents() {
             mouseX_ = e.motion.x; mouseY_ = e.motion.y;
             float tbH = titlebar_->height() + tabBarH_;
             float sbH = statusbar_->height();
-            float findPanelH = find_.active ? (find_.replaceActive ? 62.f : 30.f) : 0.f;
+            float findPanelH = findBarHeight();
             {   // rows: measure against the active pane, not the whole window
                 size_t gc = std::max<size_t>(1, editorGroups_.size());
                 if (gc > 1) {
@@ -5187,7 +5280,7 @@ void Application::handleEvents() {
             }
             if (statusPopup_ != StatusPopup::None) {
             int itemCount = (statusPopup_ == StatusPopup::Indent) ? 8 : std::min(syntaxLangCount, 18);
-            float popW = 240.f, popH = itemCount * 24.f + 4.f;
+            float popW = statusPopupWidth(), popH = itemCount * 24.f + 4.f;
             if (e.motion.x >= popupX_ && e.motion.x <= popupX_ + popW && e.motion.y >= popupY_ && e.motion.y <= popupY_ + popH) {
                 int idx = (int)std::floor((e.motion.y - popupY_ - 2.f) / 24.f);
                 if (idx < 0) idx = 0;
@@ -5279,7 +5372,7 @@ void Application::handleEvents() {
             float textOriginY = tbH + fontAtlas().ascent() + 5.0f;
             float sidebarOffset = sidebarVisible_ ? sidebarWidth_ : 0.f;
             float sbH = statusbar_->height();
-            float findPanelH = find_.active ? (find_.replaceActive ? 62.f : 30.f) : 0.f;
+            float findPanelH = findBarHeight();
             float fww = (float)ww, fwh = (float)wh;
             normalizeEditorGroups();
             size_t groupCount = std::max<size_t>(1, editorGroups_.size());
@@ -5370,7 +5463,7 @@ void Application::handleEvents() {
             // status bar popup click
             if (statusPopup_ != StatusPopup::None) {
                 int itemCount = (statusPopup_ == StatusPopup::Indent) ? 8 : std::min(syntaxLangCount, 18);
-                float popW = 240.f, popH = itemCount * 24.f + 4.f;
+                float popW = statusPopupWidth(), popH = itemCount * 24.f + 4.f;
                 if (mx >= popupX_ && mx <= popupX_ + popW && my >= popupY_ && my <= popupY_ + popH) {
                     int idx = (int)std::floor((my - popupY_ - 2.f) / 24.f);
                     if (statusPopup_ == StatusPopup::Syntax) idx += popupScroll_;
@@ -5408,28 +5501,14 @@ void Application::handleEvents() {
             // status bar click
             if (my >= fwh - sbH && my < fwh) {
                 float editorRight = fww;
-                std::string indentLabel = useTabs_ ? ("Tab Size: " + std::to_string(tabSize_)) : ("Spaces: " + std::to_string(tabSize_));
-                float indentW = fontAtlas().measureText(indentLabel);
-                std::string synLabel = syntax_->languageName();
-                float synW = fontAtlas().measureText(synLabel);
-                float indentX = editorRight - indentW - synW - 32.f - 12.f;
-                float synX = editorRight - synW - 12.f;
+                float indentX = statusbar_->indentLabelX(), indentW = statusbar_->indentLabelW();
+                float synX = statusbar_->syntaxLabelX(), synW = statusbar_->syntaxLabelW();
                 if (mx >= indentX && mx <= indentX + indentW + 10.f) {
                     statusPopup_ = StatusPopup::Indent; popupX_ = indentX; popupY_ = fwh - sbH - 8 * 24.f - 4.f; popupSelected_ = 0; popupScroll_ = 0; popupX_ = std::max(0.f, std::min(popupX_, (float)fww - statusPopupWidth() - 2.f)); continue;
                 }
                 if (mx >= synX && mx <= synX + synW + 10.f) {
                     int visibleLangs = std::min(syntaxLangCount, 18);
                     statusPopup_ = StatusPopup::Syntax; popupX_ = synX; popupY_ = fwh - sbH - visibleLangs * 24.f - 4.f; popupSelected_ = 0; popupScroll_ = 0; popupX_ = std::max(0.f, std::min(popupX_, (float)fww - statusPopupWidth() - 2.f)); continue;
-                }
-            }
-            // find/replace button clicks
-            if (find_.active && find_.replaceActive) {
-                float barH = 64.f, barY = fwh - sbH - barH;
-                float er = fww - ((minimapVisible_) ? 100.f : 0.f) - 10.f;
-                float bx = er - 280.f;
-                if (my >= barY + 26.f && my <= barY + 44.f) {
-                    if (mx >= bx && mx <= bx + 72.f) { doReplace(); continue; }
-                    if (mx >= bx + 80.f && mx <= bx + 170.f) { doReplaceAll(); continue; }
                 }
             }
             // gutter fold click
@@ -6250,7 +6329,7 @@ void Application::render() {
     float scrollbarW = drawMinimap ? 0.f : 10.f;
     float tbH = titlebar_->height() + tabBarH_;
     float sbH = statusbar_->height();
-    float findPanelH = find_.active ? (find_.replaceActive ? 62.f : 30.f) : 0.f;
+    float findPanelH = findBarHeight();
     // The active pane's top and bottom stand in for the window's while it is drawn; restored before the status bar.
     const float windowTbH = tbH, windowSbH = sbH, windowFindPanelH = findPanelH;
     PaneRect activeRect = paneRectFor(activeGroup_, groupCount, groupAreaLeft, fww, windowTbH, fwh - windowSbH);
@@ -6470,19 +6549,6 @@ void Application::render() {
         }
     }
 
-    if (find_.active && !find_.matches.empty()) {
-        size_t qLen = find_.query.empty() ? 1 : find_.query.size();
-        for (size_t mi = 0; mi < find_.matches.size(); ++mi) {
-            size_t m = find_.matches[mi]; size_t ln = lineOfPos(m); size_t ls = lineStartForLine(ln);
-            if (ln < firstRenderLine || ln > lastRenderLine) continue;
-            float sy = textOriginY + ln * lineStep - scrollY_;
-            if (sy + lineStep < tbH || sy > editorBottom) continue;
-            float sx = drawTextX + fontAtlas().measureText(std::string_view(textBuffer.data()+ls, m-ls));
-            float ex = drawTextX + fontAtlas().measureText(std::string_view(textBuffer.data()+ls, m+qLen-ls));
-            bool cur = (mi == find_.currentMatch);
-            addSolid(sx, sy, ex, sy + lineStep, cur?0.8f:0.6f, cur?0.7f:0.6f, 0.2f, 0.5f);
-        }
-    }
     // text lines with syntax highlighting
     // indent guides + fold ... + whitespace dots
     float spaceWidth = fontAtlas().measureText(" ");
@@ -6608,17 +6674,11 @@ void Application::render() {
             bool foldable = isFoldableLine(ln) || isFoldStart(ln);
             if (foldable && fadeFold_ && !gutterHot && !isFoldStart(ln)) foldable = false;   // fade_fold_buttons: arrows appear while the mouse is over the gutter
             if (foldable) {
-                float tx = 6.f, ty = gy + lineStep / 2.f - 4.f;
-                if (isFoldStart(ln)) tri(tx, ty, tx, ty + 8.f, tx + 7.f, ty + 4.f, 0.72f, 0.72f, 0.76f, 1.f);
-                else tri(tx, ty + 2.f, tx + 8.f, ty + 2.f, tx + 4.f, ty + 8.f, 0.55f, 0.55f, 0.60f, 1.f);
+                const bool folded = isFoldStart(ln);
+                Shapes::chevron(fv, activePaneLeft + 10.f, gy + lineStep / 2.f, 3.2f, folded ? Shapes::Direction::Right : Shapes::Direction::Down, UiTheme::instance().m(0.62f, 0.64f, 0.67f), folded ? 1.f : 0.7f);
             }
             if (bookmarks_.count((int)ln)) {
-                float cx = gutter_->width() - 14.f, cy = gy + lineStep / 2.f;
-                float r = 3.f;
-                tri(cx - r, cy - r, cx + r, cy - r, cx, cy + r, 0.75f, 0.65f, 0.25f, 1.f);
-                tri(cx - r, cy + r, cx + r, cy + r, cx, cy - r, 0.75f, 0.65f, 0.25f, 1.f);
-                tri(cx - r, cy - r, cx, cy + r, cx - r, cy + r, 0.75f, 0.65f, 0.25f, 1.f);
-                tri(cx + r, cy - r, cx, cy + r, cx + r, cy + r, 0.75f, 0.65f, 0.25f, 1.f);
+                Shapes::circle(fv, gutterEdge - 5.f, gy + lineStep / 2.f, 2.8f, ThemeColor{0.90f, 0.75f, 0.30f, 1.f});
             }
             gy += lineStep;
         }
@@ -6724,11 +6784,11 @@ void Application::render() {
         auto ar = [&](float x0,float y0,float x1,float y1,float r,float g,float b,float a) {
             sv.insert(sv.end(),{x0,y0,0,0,r,g,b,a, x0,y1,0,0,r,g,b,a, x1,y1,0,0,r,g,b,a, x0,y0,0,0,r,g,b,a, x1,y1,0,0,r,g,b,a, x1,y0,0,0,r,g,b,a});
         };
-        float thumbW = 4.f;
+        float thumbW = 6.f;
         float thumbX = sbX + (scrollbarW - thumbW) / 2.f;
         ThemeColor sbFg = ThemeEngine::instance().fgColor(), sbBg = ThemeEngine::instance().bgColor();
         float mixT = scrollbarDragging_ ? 0.45f : (scrollbarHovered_ ? 0.35f : 0.25f);
-        ar(thumbX, thumbY, thumbX + thumbW, thumbY + thumbH, sbBg.r + (sbFg.r - sbBg.r) * mixT, sbBg.g + (sbFg.g - sbBg.g) * mixT, sbBg.b + (sbFg.b - sbBg.b) * mixT, 1.f);
+        Shapes::roundRect(sv, thumbX, thumbY + 2.f, thumbX + thumbW, thumbY + thumbH - 2.f, thumbW * 0.5f, ThemeColor{sbBg.r + (sbFg.r - sbBg.r) * mixT, sbBg.g + (sbFg.g - sbBg.g) * mixT, sbBg.b + (sbFg.b - sbBg.b) * mixT, 1.f});
         if (find_.active && !find_.matches.empty() && find_.matches.size() <= 2000 && totalLines() > 0) {
             float marks = (float)totalLines();
             for (size_t m : find_.matches) {
@@ -6744,10 +6804,10 @@ void Application::render() {
         float thumbW = std::max(20.f, regionW * (regionW / maxLineWidth_));
         if (thumbW > regionW) thumbW = regionW;
         float thumbX = textX + (maxScrollX > 0.f ? (scrollX_ / maxScrollX) * (regionW - thumbW) : 0.f);
-        ThemeColor hsFg = ThemeEngine::instance().fgColor(), hsBg = ThemeEngine::instance().bgColor(), hsGutter = ThemeEngine::instance().gutterColor();
-        float mixT = horizontalScrollbarDragging_ ? 0.5f : (horizontalScrollbarHovered_ ? 0.4f : 0.3f);
-        addSolid(textX, trackY, textX + regionW, trackY + hScrollbarH, hsGutter.r, hsGutter.g, hsGutter.b, 1.f);
-        addSolid(thumbX, trackY + 3.f, thumbX + thumbW, trackY + 9.f, hsBg.r + (hsFg.r - hsBg.r) * mixT, hsBg.g + (hsFg.g - hsBg.g) * mixT, hsBg.b + (hsFg.b - hsBg.b) * mixT, 1.f);
+        ThemeColor hsFg = ThemeEngine::instance().fgColor(), hsBg = ThemeEngine::instance().bgColor(); const auto hsTrack = syntax_->backgroundColor();
+        float mixT = horizontalScrollbarDragging_ ? 0.45f : (horizontalScrollbarHovered_ ? 0.35f : 0.2f);
+        addSolid(textX - 8.f, trackY, textX + regionW, trackY + hScrollbarH, hsTrack.r, hsTrack.g, hsTrack.b, 1.f);
+        Shapes::roundRect(solidVerts_, thumbX, trackY + 3.f, thumbX + thumbW, trackY + 9.f, 3.f, ThemeColor{hsBg.r + (hsFg.r - hsBg.r) * mixT, hsBg.g + (hsFg.g - hsBg.g) * mixT, hsBg.b + (hsFg.b - hsBg.b) * mixT, 1.f});
         flushSolid();
     }
     // minimap
@@ -6770,9 +6830,8 @@ void Application::render() {
     std::string branch;
     if (consoleOpen_) {
         float consoleY = fwh - sbH - consoleH_;
-        addSolid(0, consoleY, fww, consoleY + consoleH_, UIC(0.08f, 0.08f, 0.10f), 0.95f);
-        addSolid(0, consoleY, fww, consoleY + 1, UIC(0.30f, 0.30f, 0.35f), 1.f);
-        addSolid(0, consoleY + consoleH_ - 2, fww, consoleY + consoleH_, 0.325f, 0.545f, 1.f, 0.6f);
+        Shapes::rect(solidVerts_, 0.f, consoleY, fww, consoleY + consoleH_, UiTheme::instance().field());
+        Shapes::rect(solidVerts_, 0.f, consoleY, fww, consoleY + 1.f, UiTheme::instance().edge());
         flushSolid();
         glEnable(GL_SCISSOR_TEST);
         GLRenderer::scissor(0, wh - (int)(consoleY + consoleH_), ww, (int)(consoleH_));
@@ -6819,161 +6878,104 @@ void Application::render() {
         if (!branch.empty()) statusX += 16.f + uiFontAtlas().measureText(branch) + 24.f;
         float statusRight = fww - 12.f - uiFontAtlas().measureText(syntax_->languageName()) - uiFontAtlas().measureText(indent) - 48.f;
         if (statusRight - statusX >= 72.f) {
-            addSolid(statusX - 7.f, fwh - sbH + 2.f, statusRight + 7.f, fwh - 2.f, UIC(0.115f, 0.125f, 0.15f), 1.f);
-            addSolid(statusX - 7.f, fwh - sbH + 2.f, statusX - 6.f, fwh - 2.f, UIC(0.28f, 0.34f, 0.46f), 1.f);
-            addSolid(statusRight + 6.f, fwh - sbH + 2.f, statusRight + 7.f, fwh - 2.f, UIC(0.28f, 0.34f, 0.46f), 1.f);
-            flushSolid();
-            uiFontAtlas().drawTextClipped(pluginStatusText_, statusX, fwh - sbH + 3.f, statusX, statusRight, 0.72f, 0.78f, 0.92f, 1.f);
+            uiFontAtlas().drawTextClipped(pluginStatusText_, statusX, fwh - sbH + (sbH - uiFontAtlas().lineHeight()) * 0.5f, statusX, statusRight, 0.72f, 0.78f, 0.92f, 1.f);
         }
     }
     // find bar
     if (find_.active) {
-        float rowH = 28.f, barH = find_.replaceActive ? rowH * 2.f : rowH;
-        float barY = fwh - sbH - barH;
-        float barW = fww;
-        auto ar = [&](float x0,float y0,float x1,float y1,float r,float g,float b,float a) {
-            addSolid(x0, y0, x1, y1, r, g, b, a);
+        const FindBarLayout l = findBarLayout(fww, fwh);
+        const auto& ui = UiTheme::instance();
+        Shapes::rect(solidVerts_, 0.f, l.y, fww, l.y + l.h, ui.surface());
+        Shapes::rect(solidVerts_, 0.f, l.y, fww, l.y + 1.f, ui.edge());
+        auto over = [&](float x, float y, float w) { return mouseX_ >= x && mouseX_ < x + w && mouseY_ >= y && mouseY_ < y + l.fieldH; };
+        struct Caption { std::string text; float x, y, w, bright; };
+        std::vector<Caption> captions;
+        auto button = [&](const char* text, float x, float y, float w) {
+            Shapes::roundRect(solidVerts_, x, y, x + w, y + l.fieldH, 4.f, over(x, y, w) ? ui.buttonHot() : ui.button());
+            captions.push_back({text, x, y, w, 0.88f});
         };
-        ar(0, barY, barW, barY + barH, UIC(0.18f, 0.21f, 0.25f), 1.f);
-        ar(0, barY, barW, barY + 1, UIC(0.27f, 0.30f, 0.35f), 1.f);
-        if (find_.replaceActive) ar(0, barY + rowH, barW, barY + rowH + 1.f, UIC(0.25f, 0.28f, 0.32f), 1.f);
-        float fieldH = 24.f;
-        float toggleX = 18.f;
-        float findLabelX = find_.replaceActive ? 186.f : 154.f;
-        float fieldX = findLabelX + 48.f;
-        float closeButtonW = 24.f;
-        float closeButtonX = barW - closeButtonW - 8.f;
-        auto buttonW = [&](const char* text) { return std::max(54.f, fontAtlas().measureText(text) + 28.f); };
-        float findW = buttonW("Find");
-        float findPrevW = buttonW("Find Prev");
-        float findAllW = buttonW("Find All");
-        float replaceW = buttonW("Replace");
-        float replaceAllW = buttonW("Replace All");
-        float replaceLeftW = std::max(findW, findAllW);
-        float replaceColumnW = std::max(replaceW, replaceAllW);
-        float gap = 1.f;
-        float actionW = find_.replaceActive ? replaceLeftW + gap + replaceColumnW : findW + gap + findPrevW + gap + findAllW;
-        float fieldW = std::max(150.f, closeButtonX - fieldX - actionW - 10.f);
-        float fy = barY + 2.f;
-        auto button = [&](float x, float y, float w, bool active = false) {
-            ar(x, y, x + w, y + fieldH, UIC(active ? 0.28f : 0.19f, active ? 0.35f : 0.22f, active ? 0.45f : 0.26f), 1.f);
+        auto toggle = [&](const char* text, float x, float y, bool on) {
+            if (on || over(x, y, 28.f)) Shapes::roundRect(solidVerts_, x, y, x + 28.f, y + l.fieldH, 4.f, on ? ui.selected() : ui.button());
+            captions.push_back({text, x, y, 28.f, on ? 1.f : 0.60f});
         };
-        auto centeredText = [&](const char* text, float x, float y, float w) {
-            float textW = fontAtlas().measureText(text);
-            fontAtlas().drawText(text, x + (w - textW) * 0.5f, y + 5.f, 0.82f, 0.84f, 0.88f, 1.f);
+        auto field = [&](float y, bool focused) {
+            Shapes::roundRect(solidVerts_, l.fieldX, y, l.fieldX + l.fieldW, y + l.fieldH, 4.f, focused ? ui.accent() : ui.edge());
+            Shapes::roundRect(solidVerts_, l.fieldX + 1.f, y + 1.f, l.fieldX + l.fieldW - 1.f, y + l.fieldH - 1.f, 3.f, ui.field());
         };
-        struct TC { float r, g, b; };
-        auto toggleTextRaw = [&](bool on, float r, float g, float b) -> TC {
-            if (!on) return {0.58f, 0.58f, 0.62f};
-            ThemeColor c = UiTheme::instance().m(r, g, b);
-            return {c.r, c.g, c.b};
-        };
-        auto toggleBtn = [&](bool active, float x, float y) {
-            button(x, y, 28.f, active);
-        };
-        ar(toggleX - 4.f, fy - 1.f, toggleX + 100.f, fy + fieldH + 1.f, UIC(0.14f, 0.16f, 0.19f), 1.f);
-        toggleBtn(find_.regex, toggleX, fy);
-        toggleBtn(find_.caseSensitive, toggleX + 34.f, fy);
-        toggleBtn(find_.wholeWord, toggleX + 68.f, fy);
-        ar(fieldX - 1.f, fy - 1.f, fieldX + fieldW + 1.f, fy + fieldH + 1.f, UIC(0.13f, 0.15f, 0.18f), 1.f);
-        ar(fieldX, fy, fieldX + fieldW, fy + fieldH, UIC(0.27f, 0.31f, 0.36f), 1.f);
-        float findButtonX = fieldX + fieldW + 8.f;
-        ar(findButtonX - 1.f, fy - 1.f, closeButtonX - 5.f, fy + fieldH + 1.f, UIC(0.14f, 0.16f, 0.19f), 1.f);
-        button(findButtonX, fy, find_.replaceActive ? replaceLeftW : findW);
-        button(findButtonX + (find_.replaceActive ? replaceLeftW : findW) + gap, fy, find_.replaceActive ? replaceColumnW : findPrevW);
-        if (!find_.replaceActive) button(findButtonX + findW + gap + findPrevW + gap, fy, findAllW);
-        ar(closeButtonX, fy, closeButtonX + closeButtonW, fy + fieldH, UIC(0.18f, 0.21f, 0.25f), 1.f);
-        float replaceFieldY = 0.f;
-        float replaceButtonX = 0.f;
-        float replaceAllButtonX = 0.f;
-        if (find_.replaceActive) {
-            float rfy = barY + rowH + 2.f;
-            replaceFieldY = rfy;
-            ar(toggleX - 4.f, rfy - 1.f, toggleX + 66.f, rfy + fieldH + 1.f, UIC(0.14f, 0.16f, 0.19f), 1.f);
-            button(toggleX, rfy, 28.f);
-            button(toggleX + 34.f, rfy, 28.f);
-            ar(fieldX - 1.f, rfy - 1.f, fieldX + fieldW + 1.f, rfy + fieldH + 1.f, UIC(0.13f, 0.15f, 0.18f), 1.f);
-            ar(fieldX, rfy, fieldX + fieldW, rfy + fieldH, UIC(0.27f, 0.31f, 0.36f), 1.f);
-            replaceButtonX = findButtonX;
-            replaceAllButtonX = replaceButtonX + replaceLeftW + gap;
-            ar(replaceButtonX - 1.f, rfy - 1.f, closeButtonX - 5.f, rfy + fieldH + 1.f, UIC(0.14f, 0.16f, 0.19f), 1.f);
-            button(replaceButtonX, rfy, replaceLeftW);
-            button(replaceAllButtonX, rfy, replaceColumnW);
+        toggle(".*", l.toggleX, l.row1, find_.regex);
+        toggle("Aa", l.toggleX + 32.f, l.row1, find_.caseSensitive);
+        toggle("\xe2\x80\x9c \xe2\x80\x9d", l.toggleX + 64.f, l.row1, find_.wholeWord);
+        {   // find in selection: lines with a marked span
+            const float x = l.toggleX + 96.f, cy = l.row1 + l.fieldH * 0.5f;
+            toggle("", x, l.row1, find_.inSelection);
+            const ThemeColor c = find_.inSelection ? ui.label() : ui.dim();
+            Shapes::roundRect(solidVerts_, x + 8.f, cy - 6.f, x + 20.f, cy - 4.5f, 0.7f, c); Shapes::roundRect(solidVerts_, x + 8.f, cy + 4.5f, x + 20.f, cy + 6.f, 0.7f, c);
+            Shapes::roundRect(solidVerts_, x + 8.f, cy - 2.5f, x + 20.f, cy + 2.5f, 1.5f, find_.inSelection ? ui.accent() : c, find_.inSelection ? 1.f : 0.75f);
         }
+        const bool findFocused = findFocus_ == 0 && !findEditorFocus_, replaceFocused = findFocus_ == 1 && !findEditorFocus_;
+        field(l.row1, findFocused);
+        button("Find", l.buttonX, l.row1, l.w1);
+        button(find_.replaceActive ? "Replace" : "Find Prev", l.x2(), l.row1, l.w2);
+        if (find_.replaceActive) {
+            toggle("AB", l.toggleX, l.row2, find_.preserveCase);
+            field(l.row2, replaceFocused);
+            button("Find All", l.buttonX, l.row2, l.w1);
+            button("Replace All", l.x2(), l.row2, l.w2);
+        } else button("Find All", l.x3(), l.row1, l.w3);
+        if (over(l.closeX, l.row1, l.closeW)) Shapes::roundRect(solidVerts_, l.closeX, l.row1, l.closeX + l.closeW, l.row1 + l.fieldH, 4.f, ui.buttonHot());
+        Shapes::cross(solidVerts_, l.closeX + l.closeW * 0.5f, l.row1 + l.fieldH * 0.5f, 4.f, ui.label(), 0.8f);
         flushSolid();
-        auto drawFieldEdit = [&](const std::string& text, size_t cur, size_t anc, float x, float y, bool focused) {
-            cur = std::min(cur, text.size()); anc = std::min(anc, text.size());
-            if (cur != anc) {
-                size_t a = std::min(cur, anc), b = std::max(cur, anc);
-                float sx = x + fontAtlas().measureText(text.substr(0, a)), sw = fontAtlas().measureText(text.substr(a, b - a));
-                addSolid(sx, y - 1.f, sx + sw, y + fieldH - 7.f, 0.22f, 0.36f, 0.65f, 0.95f);
-            }
-            if (focused) { float cx = x + fontAtlas().measureText(text.substr(0, cur)); addSolid(cx, y - 1.f, cx + 1.f, y + fieldH - 7.f, 0.88f, 0.88f, 0.92f, 1.f); }
+        FontAtlas& font = uiFontAtlas();
+        const float textDy = (l.fieldH - font.lineHeight()) * 0.5f;
+        for (const auto& c : captions) font.drawText(c.text, c.x + (c.w - font.measureText(c.text)) * 0.5f, c.y + textDy, c.bright, c.bright, c.bright, 1.f);
+        auto rowLabel = [&](const char* text, float y) { font.drawText(text, l.fieldX - 8.f - font.measureText(text), y + textDy, 0.72f, 0.73f, 0.75f, 1.f); };
+        rowLabel("Find:", l.row1);
+        if (find_.replaceActive) rowLabel("Replace:", l.row2);
+        std::string count;
+        if (!find_.matches.empty()) count = std::to_string(std::min(find_.currentMatch + 1, find_.matches.size())) + " of " + std::to_string(find_.matches.size());
+        else if (!find_.query.empty()) count = "No matches";
+        const float countW = count.empty() ? 0.f : font.measureText(count) * 0.86f + 14.f;
+        if (!count.empty()) {
+            const bool none = find_.matches.empty();
+            font.drawTextScaled(count, l.fieldX + l.fieldW - countW + 4.f, l.row1 + (l.fieldH - font.lineHeight() * 0.86f) * 0.5f, 0.86f, none ? 0.90f : 0.55f, none ? 0.45f : 0.57f, none ? 0.45f : 0.60f, 1.f);
+        }
+        const char* tip = over(l.toggleX, l.row1, 28.f) ? "Regular Expression (Alt+R)" : over(l.toggleX + 32.f, l.row1, 28.f) ? "Case Sensitive (Alt+C)" : over(l.toggleX + 64.f, l.row1, 28.f) ? "Whole Word (Alt+W)" : over(l.toggleX + 96.f, l.row1, 28.f) ? "In Selection" : find_.replaceActive && over(l.toggleX, l.row2, 28.f) ? "Preserve Case (Alt+A)" : nullptr;
+        if (tip) {
+            const float tipW = font.measureText(tip) + 18.f, tipY = l.y - 28.f;
+            Shapes::panel(solidVerts_, l.toggleX, tipY, l.toggleX + tipW, tipY + 24.f, 4.f, ui.surface(), ui.edge());
             flushSolid();
-        };
-        drawFieldEdit(find_.query, find_.qCur, find_.qAnc, fieldX + 6.f, fy + 4.f, findFocus_ == 0 && !findEditorFocus_);
-        if (find_.replaceActive) drawFieldEdit(find_.replace, find_.rCur, find_.rAnc, fieldX + 6.f, replaceFieldY + 4.f, findFocus_ == 1 && !findEditorFocus_);
-        std::string findText = find_.query;
-        fontAtlas().drawText(".*", toggleX + 6.f, fy + 5.f, toggleTextRaw(find_.regex, 0.95f, 0.86f, 0.95f).r, toggleTextRaw(find_.regex, 0.95f, 0.86f, 0.95f).g, toggleTextRaw(find_.regex, 0.95f, 0.86f, 0.95f).b, 1.f);
-        fontAtlas().drawText("Aa", toggleX + 39.f, fy + 5.f, toggleTextRaw(find_.caseSensitive, 0.95f, 0.86f, 0.95f).r, toggleTextRaw(find_.caseSensitive, 0.95f, 0.86f, 0.95f).g, toggleTextRaw(find_.caseSensitive, 0.95f, 0.86f, 0.95f).b, 1.f);
-        fontAtlas().drawText("\\b", toggleX + 73.f, fy + 5.f, toggleTextRaw(find_.wholeWord, 0.95f, 0.86f, 0.95f).r, toggleTextRaw(find_.wholeWord, 0.95f, 0.86f, 0.95f).g, toggleTextRaw(find_.wholeWord, 0.95f, 0.86f, 0.95f).b, 1.f);
-        fontAtlas().drawText("Find:", findLabelX, fy + 5.f, 0.78f, 0.78f, 0.82f, 1.f);
-        fontAtlas().drawText(findText, fieldX + 6.f, fy + 4.f, 0.85f, 0.85f, 0.88f, 1.f);
-        if (!find_.matches.empty()) {
-            std::string mc = std::to_string(find_.matches.size()) + " matches";
-            float mcW = fontAtlas().measureText(mc);
-            fontAtlas().drawText(mc, fieldX + fieldW - mcW - 8.f, fy + 4.f, 0.5f, 0.5f, 0.55f, 1.f);
-        } else if (!find_.query.empty()) {
-            float mw = fontAtlas().measureText("No matches");
-            fontAtlas().drawText("No matches", fieldX + fieldW - mw - 8.f, fy + 4.f, 0.6f, 0.3f, 0.3f, 1.f);
+            font.drawText(tip, l.toggleX + 9.f, tipY + (24.f - font.lineHeight()) * 0.5f, 0.88f, 0.88f, 0.90f, 1.f);
         }
-        centeredText("Find", findButtonX, fy, find_.replaceActive ? replaceLeftW : findW);
-        centeredText(find_.replaceActive ? "Replace" : "Find Prev", findButtonX + (find_.replaceActive ? replaceLeftW : findW) + gap, fy, find_.replaceActive ? replaceColumnW : findPrevW);
-        if (!find_.replaceActive) centeredText("Find All", findButtonX + findW + gap + findPrevW + gap, fy, findAllW);
-        fontAtlas().drawText("\xc3\x97", closeButtonX + 7.f, fy + 4.f, 0.65f, 0.65f, 0.68f, 1.f);
-        if (find_.replaceActive) {
-            std::string repText = find_.replace;
-            fontAtlas().drawText("AB", toggleX + 4.f, replaceFieldY + 5.f, 0.58f, 0.58f, 0.62f, 1.f);
-            fontAtlas().drawText("<>", toggleX + 38.f, replaceFieldY + 5.f, 0.58f, 0.58f, 0.62f, 1.f);
-            fontAtlas().drawText("Replace:", findLabelX - 28.f, replaceFieldY + 5.f, 0.78f, 0.78f, 0.82f, 1.f);
-            fontAtlas().drawText(repText, fieldX + 6.f, replaceFieldY + 4.f, 0.85f, 0.85f, 0.88f, 1.f);
-            centeredText("Find All", replaceButtonX, replaceFieldY, replaceLeftW);
-            centeredText("Replace All", replaceAllButtonX, replaceFieldY, replaceColumnW);
-        }
+        drawInput(fontAtlas(), find_.query, find_.qCur, find_.qAnc, l.fieldX + 6.f, l.row1, l.fieldH, l.fieldX + l.fieldW - 4.f - countW, findFocused);
+        if (find_.replaceActive) drawInput(fontAtlas(), find_.replace, find_.rCur, find_.rAnc, l.fieldX + 6.f, l.row2, l.fieldH, l.fieldX + l.fieldW - 4.f, replaceFocused);
     }
     // goto overlay
     if (goto_.active) {
-        float ow = 400.f, oh = 200.f, ox = (fww - ow) / 2.f, oy = tbH + 20.f;
-        auto ar = [&](float x0,float y0,float x1,float y1,float r,float g,float b,float a) {
-            addSolid(x0, y0, x1, y1, r, g, b, a);
-        };
-        ar(ox, oy, ox + ow, oy + oh, UIC(0.15f, 0.15f, 0.18f), 0.97f);
-        ar(ox, oy, ox + ow, oy + 28, UIC(0.12f, 0.12f, 0.14f), 1.f);
-        // selected item highlight
-        if (goto_.selected >= 0 && goto_.selected < (int)goto_.items.size())
-            ar(ox, oy + 28 + goto_.selected * 22, ox + ow, oy + 28 + (goto_.selected + 1) * 22, UIC(0.22f, 0.28f, 0.42f), 1.f);
+        const auto& ui = UiTheme::instance();
+        FontAtlas& font = uiFontAtlas();
+        const float headerH = 38.f, rowH = 24.f;
+        const int total = (int)goto_.items.size(), visible = std::min(total, 12);
+        const int first = std::clamp(goto_.selected - visible + 1, 0, std::max(0, total - visible));
+        const float ow = gotoPanelWidth(fww), oh = headerH + (visible ? visible * rowH + 6.f : 0.f), ox = std::floor((fww - ow) / 2.f), oy = tbH + kOverlayGap;
+        Shapes::panel(solidVerts_, ox, oy, ox + ow, oy + oh, 7.f, ui.surface(), ui.edge());
+        Shapes::roundRect(solidVerts_, ox + 6.f, oy + 6.f, ox + ow - 6.f, oy + headerH - 5.f, 4.f, ui.field());
+        if (goto_.selected >= first && goto_.selected < first + visible) Shapes::roundRect(solidVerts_, ox + 5.f, oy + headerH + (goto_.selected - first) * rowH, ox + ow - 5.f, oy + headerH + (goto_.selected - first + 1) * rowH, 4.f, ui.selected());
         flushSolid();
-        {
-            float tx = ox + 8.f + fontAtlas().measureText("Goto: ");
-            size_t gc = std::min(goto_.cur, goto_.query.size()), ga = std::min(goto_.anc, goto_.query.size());
-            if (gc != ga) {
-                size_t a = std::min(gc, ga), b = std::max(gc, ga);
-                float sx = tx + fontAtlas().measureText(goto_.query.substr(0, a)), sw = fontAtlas().measureText(goto_.query.substr(a, b - a));
-                addSolid(sx, oy + 4.f, sx + sw, oy + 24.f, 0.22f, 0.36f, 0.65f, 0.95f);
-            }
-            float cx = tx + fontAtlas().measureText(goto_.query.substr(0, gc));
-            addSolid(cx, oy + 4.f, cx + 1.f, oy + 24.f, 0.84f, 0.84f, 0.86f, 1.f);
-            flushSolid();
-        }
-        fontAtlas().drawText("Goto: " + goto_.query, ox + 8, oy + 6, 0.8f, 0.8f, 0.8f, 1.f);
         const char* modeLabel = promptActive_ ? promptCaption_.c_str() : gotoMode_ == Symbols ? "Symbols" : gotoMode_ == Lines ? "Go to Line" : gotoMode_ == Words ? "Words" : gotoMode_ == ProjectSymbols ? "Project Symbols" : gotoMode_ == Builds ? "Build" : gotoMode_ == ColorSchemes ? "Color Scheme" : gotoMode_ == Snippets ? "Snippets" : gotoMode_ == PasteHistory ? "Paste History" : gotoMode_ == Encodings ? "Encoding" : gotoMode_ == Projects ? "Projects" : gotoMode_ == PackageFiles ? "Package Files" : gotoMode_ == SpellSuggest ? "Spelling" : gotoMode_ == Dictionaries ? "Dictionary" : "Files";
-        float mlW = fontAtlas().measureText(modeLabel);
-        fontAtlas().drawText(modeLabel, ox + ow - mlW - 12, oy + 6, UIC(0.45f, 0.45f, 0.5f), 1.f);
-        for (int i = 0; i < (int)goto_.items.size() && i < 10; ++i) {
-            float ib = (i == goto_.selected) ? 1.f : 0.7f;
-            fontAtlas().drawText(goto_.items[i], ox + 8, oy + 30 + i * 22, ib, ib, ib, 1.f);
-            if (i < (int)goto_.subtexts.size() && !goto_.subtexts[i].empty())
-                fontAtlas().drawText(goto_.subtexts[i], ox + 200, oy + 30 + i * 22, UIC(0.4f, 0.4f, 0.45f), 1.f);
+        const float modeW = font.measureText(modeLabel) * 0.86f, smallDy = (rowH - font.lineHeight() * 0.86f) * 0.5f;
+        font.drawTextScaled(modeLabel, ox + ow - modeW - 14.f, oy + 6.f + (27.f - font.lineHeight() * 0.86f) * 0.5f, 0.86f, 0.55f, 0.57f, 0.60f, 1.f);
+        drawInput(fontAtlas(), goto_.query, goto_.cur, goto_.anc, ox + 14.f, oy + 6.f, 27.f, ox + ow - modeW - 24.f, true);
+        std::string pattern = goto_.query;
+        if (!pattern.empty() && std::string_view("@#:").find(pattern[0]) != std::string_view::npos) pattern.erase(0, 1);
+        for (int i = first; i < first + visible; ++i) {
+            const float rowY = oy + headerH + (i - first) * rowH;
+            float right = ox + ow - 14.f;
+            if (i < (int)goto_.subtexts.size() && !goto_.subtexts[i].empty()) {
+                const float labelW = font.measureText(goto_.items[i]), subW = font.measureText(goto_.subtexts[i]) * 0.86f;
+                const float subX = std::max(ox + 14.f + labelW + 18.f, right - subW);
+                font.drawTextScaledClipped(goto_.subtexts[i], subX, rowY + smallDy, 0.86f, subX, right, 0.55f, 0.57f, 0.60f, 1.f);
+            }
+            drawMatched(font, goto_.items[i], pattern, ox + 14.f, rowY + (rowH - font.lineHeight()) * 0.5f, right, i == goto_.selected);
         }
     }
     if (commandPalette_.active) {
@@ -6983,49 +6985,41 @@ void Application::render() {
         int visible = std::min(12, total - commandPalette_.scroll);
         if (visible < 0) visible = 0;
         float oh = headerH + visible * rowH + 4.f;
-        float ox = (fww - ow) / 2.f, oy = tbH + 36.f;
+        float ox = (fww - ow) / 2.f, oy = tbH + kOverlayGap;
         auto ar = [&](float x0,float y0,float x1,float y1,float r,float g,float b,float a) {
             addSolid(x0, y0, x1, y1, r, g, b, a);
         };
-        ar(ox, oy, ox + ow, oy + oh, UIC(0.15f, 0.15f, 0.18f), 0.98f);
-        ar(ox, oy, ox + ow, oy + headerH, UIC(0.12f, 0.12f, 0.14f), 1.f);
+        const auto& ui = UiTheme::instance();
+        FontAtlas& font = uiFontAtlas();
+        Shapes::panel(solidVerts_, ox, oy, ox + ow, oy + oh, 7.f, ui.surface(), ui.edge());
+        Shapes::roundRect(solidVerts_, ox + 6.f, oy + 6.f, ox + ow - 6.f, oy + headerH - 5.f, 4.f, ui.field());
+        Shapes::chevron(solidVerts_, ox + 18.f, oy + 19.f, 4.f, Shapes::Direction::Right, ui.dim(), 1.f, 1.6f);
+        Shapes::roundRect(solidVerts_, ox + 23.f, oy + 22.5f, ox + 31.f, oy + 24.f, 0.7f, ui.dim());
         int selectedRow = commandPalette_.selected - commandPalette_.scroll;
         if (selectedRow >= 0 && selectedRow < visible)
-            ar(ox + 2.f, oy + headerH + selectedRow * rowH, ox + ow - 8.f, oy + headerH + (selectedRow + 1) * rowH, UIC(0.25f, 0.30f, 0.45f), 1.f);
+            Shapes::roundRect(solidVerts_, ox + 5.f, oy + headerH + selectedRow * rowH, ox + ow - 9.f, oy + headerH + (selectedRow + 1) * rowH, 4.f, ui.selected());
         if (total > 12) {
-            float trackX = ox + ow - 6.f;
+            float trackX = ox + ow - 7.f;
             float listH = 12.f * rowH;
             float thumbH = std::max(20.f, listH * (12.f / (float)total));
             float maxScroll = (float)std::max(1, total - 12);
             float thumbY = oy + headerH + ((float)commandPalette_.scroll / maxScroll) * (listH - thumbH);
-            ar(trackX, thumbY, trackX + 4.f, thumbY + thumbH, UIC(0.32f, 0.32f, 0.35f), 1.f);
+            Shapes::roundRect(solidVerts_, trackX, thumbY, trackX + 4.f, thumbY + thumbH, 2.f, ui.scrollThumb());
         }
         flushSolid();
-        fontAtlas().drawText(">", ox + 12.f, oy + 9.f, 0.70f, 0.72f, 0.78f, 1.f);
-        fontAtlas().drawText("_", ox + 22.f, oy + 12.f, 0.70f, 0.72f, 0.78f, 1.f);
-        size_t selectStart = std::min(commandPalette_.anchor, commandPalette_.cursor), selectEnd = std::max(commandPalette_.anchor, commandPalette_.cursor);
-        float inputX = ox + 42.f, selectionX = inputX + fontAtlas().measureText(commandPalette_.query.substr(0, selectStart));
-        float selectionW = fontAtlas().measureText(commandPalette_.query.substr(selectStart, selectEnd - selectStart));
-        if (selectionW > 0.f) { addSolid(selectionX, oy + 6.f, selectionX + selectionW, oy + 29.f, 0.22f, 0.36f, 0.65f, 0.95f); flushSolid(); }
-        fontAtlas().drawText(commandPalette_.query, inputX, oy + 8.f, 0.84f, 0.84f, 0.86f, 1.f);
-        float cursorX = inputX + fontAtlas().measureText(commandPalette_.query.substr(0, commandPalette_.cursor));
-        addSolid(cursorX, oy + 7.f, cursorX + 1.f, oy + 29.f, 0.84f, 0.84f, 0.86f, 1.f);
-        flushSolid();
         std::string count = std::to_string(total) + " commands";
-        float countW = fontAtlas().measureText(count);
-        fontAtlas().drawText(count, ox + ow - countW - 14.f, oy + 8.f, UIC(0.46f, 0.46f, 0.50f), 1.f);
+        const float countW = font.measureText(count) * 0.86f;
+        font.drawTextScaled(count, ox + ow - countW - 14.f, oy + 6.f + (27.f - font.lineHeight() * 0.86f) * 0.5f, 0.86f, 0.55f, 0.57f, 0.60f, 1.f);
+        drawInput(fontAtlas(), commandPalette_.query, commandPalette_.cursor, commandPalette_.anchor, ox + 42.f, oy + 6.f, 27.f, ox + ow - countW - 24.f, true);
         int builtinCount = paletteBuiltinTotal();
         for (int row = 0; row < visible; ++row) {
             int resultIndex = commandPalette_.scroll + row;
             int idx = commandPalette_.results[resultIndex];
-            float b = resultIndex == commandPalette_.selected ? 0.98f : 0.72f;
             const char* shortcut = idx < builtinCount ? paletteShortcutFor(idx) : "";
             std::string label = idx < builtinCount ? std::string(paletteLabelFor(idx)) : pluginCommands_[idx - builtinCount].caption;
-            fontAtlas().drawText(label, ox + 12.f, oy + headerH + 4.f + row * rowH, b, b, b + 0.03f, 1.f);
-            if (shortcut[0]) {
-                float sw = fontAtlas().measureText(shortcut);
-                fontAtlas().drawText(shortcut, ox + ow - sw - 16.f, oy + headerH + 4.f + row * rowH, 0.48f, 0.48f, 0.52f, 1.f);
-            }
+            const float rowY = oy + headerH + row * rowH, shortcutW = shortcut[0] ? font.measureText(shortcut) * 0.86f : 0.f;
+            drawMatched(font, label, commandPalette_.query, ox + 14.f, rowY + (rowH - font.lineHeight()) * 0.5f, ox + ow - shortcutW - 28.f, resultIndex == commandPalette_.selected);
+            if (shortcut[0]) font.drawTextScaled(shortcut, ox + ow - shortcutW - 18.f, rowY + (rowH - font.lineHeight() * 0.86f) * 0.5f, 0.86f, 0.55f, 0.57f, 0.60f, 1.f);
         }
     }
     if (pluginQuickPanel_.active) {
@@ -7038,46 +7032,29 @@ void Application::render() {
         if (visible < 0) visible = 0;
         float mainH = headerH + visible * rowH + 4.f;
         float mainX = (fww - mainW) / 2.f;
-        float mainY = titlebar_->height() + tabBarH_ + 36.f;
+        float mainY = titlebar_->height() + tabBarH_ + kOverlayGap;
         auto ar = [&](float x0,float y0,float x1,float y1,float r,float g,float b,float a) {
             addSolid(x0, y0, x1, y1, r, g, b, a);
         };
-        if (rich) {
-            ar(mainX + 4.f, mainY, mainX + mainW - 4.f, mainY + mainH, UIC(0.15f, 0.15f, 0.18f), 0.98f);
-            ar(mainX, mainY + 4.f, mainX + mainW, mainY + mainH - 4.f, UIC(0.15f, 0.15f, 0.18f), 0.98f);
-        } else ar(mainX, mainY, mainX + mainW, mainY + mainH, UIC(0.15f, 0.15f, 0.18f), 0.98f);
+        const auto& ui = UiTheme::instance();
+        Shapes::panel(solidVerts_, mainX, mainY, mainX + mainW, mainY + mainH, 7.f, ui.surface(), ui.edge());
+        Shapes::roundRect(solidVerts_, mainX + 6.f, mainY + 6.f, mainX + mainW - 6.f, mainY + headerH - 5.f, 4.f, ui.field());
         int selectedRow = pluginQuickPanel_.selected - pluginQuickPanel_.scroll;
         if (selectedRow >= 0 && selectedRow < visible) {
             float selectedY = mainY + headerH + selectedRow * rowH;
-            if (rich) ar(mainX + 4.f, selectedY + 1.f, mainX + mainW - 11.f, selectedY + rowH - 1.f, UIC(0.25f, 0.30f, 0.45f), 1.f);
-            else ar(mainX + 2.f, selectedY, mainX + mainW - 8.f, selectedY + rowH, UIC(0.25f, 0.30f, 0.45f), 1.f);
+            Shapes::roundRect(solidVerts_, mainX + 5.f, selectedY, mainX + mainW - 9.f, selectedY + rowH, 4.f, ui.selected());
         }
         if (total > maxRows) {
-            float trackX = mainX + mainW - 6.f;
+            float trackX = mainX + mainW - 7.f;
             float listH = maxRows * rowH;
-            if (rich) ar(trackX - 1.f, mainY + headerH + 3.f, trackX + 4.f, mainY + headerH + listH - 3.f, UIC(0.12f, 0.12f, 0.14f), 1.f);
             float thumbH = std::max(20.f, listH * (maxRows / (float)total));
             float maxScroll = (float)std::max(1, total - maxRows);
             float thumbY = mainY + headerH + ((float)pluginQuickPanel_.scroll / maxScroll) * (listH - thumbH);
-            ar(trackX, thumbY, trackX + 3.f, thumbY + thumbH, UIC(0.32f, 0.32f, 0.35f), 1.f);
+            Shapes::roundRect(solidVerts_, trackX, thumbY, trackX + 4.f, thumbY + thumbH, 2.f, ui.scrollThumb());
         }
+        Shapes::chevron(solidVerts_, mainX + (rich ? 26.f : 19.f), mainY + headerH * 0.5f, 4.f, Shapes::Direction::Right, ui.dim(), 1.f, 1.6f);
         flushSolid();
-        if (rich) { addSolid(mainX + 14.f, mainY + 10.f, mainX + 35.f, mainY + 32.f, UIC(0.28f, 0.30f, 0.35f), 1.f); flushSolid(); }
-        uiFontAtlas().drawText(">", rich ? mainX + 21.f : mainX + 12.f, mainY + (rich ? 12.f : 9.f), 0.86f, 0.88f, 0.93f, 1.f);
-        {
-            float qx = rich ? mainX + 43.f : mainX + 32.f, qy = mainY + (rich ? 12.f : 8.f);
-            const std::string& qt = pluginQuickPanel_.query;
-            size_t qc = std::min(pluginQuickPanel_.cur, qt.size()), qa = std::min(pluginQuickPanel_.anc, qt.size());
-            if (qc != qa) {
-                size_t a = std::min(qc, qa), b = std::max(qc, qa);
-                float sx = qx + uiFontAtlas().measureText(qt.substr(0, a)), sw = uiFontAtlas().measureText(qt.substr(a, b - a));
-                addSolid(sx, qy - 1.f, sx + sw, qy + 19.f, 0.22f, 0.36f, 0.65f, 0.95f);
-            }
-            float cx = qx + uiFontAtlas().measureText(qt.substr(0, qc));
-            addSolid(cx, qy - 1.f, cx + 1.f, qy + 19.f, 0.88f, 0.89f, 0.92f, 1.f);
-            flushSolid();
-            uiFontAtlas().drawText(qt, qx, qy, 0.88f, 0.89f, 0.92f, 1.f);
-        }
+        drawInput(uiFontAtlas(), pluginQuickPanel_.query, pluginQuickPanel_.cur, pluginQuickPanel_.anc, rich ? mainX + 43.f : mainX + 32.f, mainY + 6.f, headerH - 11.f, mainX + mainW - 14.f, true);
         glEnable(GL_SCISSOR_TEST);
         GLRenderer::scissor((int)mainX, wh - (int)(mainY + mainH), (int)mainW, (int)mainH);
         for (int row = 0; row < visible; ++row) {
@@ -7085,7 +7062,7 @@ void Application::render() {
             float b = idx == pluginQuickPanel_.selected ? 0.98f : 0.72f;
             int itemIndex = pluginQuickPanel_.results[idx];
             float rowY = mainY + headerH + row * rowH;
-            uiFontAtlas().drawText(pluginQuickPanel_.items[itemIndex], rich ? mainX + 16.f : mainX + 12.f, rowY + (rich ? 7.f : 5.f), b, b, b + 0.03f, 1.f);
+            uiFontAtlas().drawText(pluginQuickPanel_.items[itemIndex], rich ? mainX + 16.f : mainX + 12.f, rowY + (rich ? 7.f : (rowH - uiFontAtlas().lineHeight()) * 0.5f), b, b, b + 0.02f, 1.f);
             if (rich && itemIndex < (int)pluginQuickPanel_.details.size()) {
                 const auto& details = pluginQuickPanel_.details[itemIndex];
                 for (size_t detail = 0; detail < details.size() && detail < 2; ++detail) {
@@ -7111,95 +7088,24 @@ void Application::render() {
         float mainW = std::max(320.f, std::min(620.f, fww - 48.f));
         float mainH = 84.f;
         float mainX = (fww - mainW) / 2.f;
-        float mainY = titlebar_->height() + tabBarH_ + 36.f;
+        float mainY = titlebar_->height() + tabBarH_ + kOverlayGap;
         auto ar = [&](float x0,float y0,float x1,float y1,float r,float g,float b,float a) {
             addSolid(x0, y0, x1, y1, r, g, b, a);
         };
-        ar(mainX, mainY, mainX + mainW, mainY + mainH, UIC(0.15f, 0.15f, 0.18f), 0.98f);
-        ar(mainX + 10.f, mainY + 42.f, mainX + mainW - 10.f, mainY + 68.f, UIC(0.10f, 0.11f, 0.14f), 1.f);
+        const auto& ui = UiTheme::instance();
+        Shapes::panel(solidVerts_, mainX, mainY, mainX + mainW, mainY + mainH, 7.f, ui.surface(), ui.edge());
+        Shapes::roundRect(solidVerts_, mainX + 10.f, mainY + 40.f, mainX + mainW - 10.f, mainY + 70.f, 4.f, ui.accent());
+        Shapes::roundRect(solidVerts_, mainX + 11.f, mainY + 41.f, mainX + mainW - 11.f, mainY + 69.f, 3.f, ui.field());
         flushSolid();
-        std::string caption = pluginInputPanel_.caption.empty() ? "Input:" : pluginInputPanel_.caption;
-        fontAtlas().drawText(caption, mainX + 12.f, mainY + 14.f, 0.88f, 0.88f, 0.90f, 1.f);
-        glEnable(GL_SCISSOR_TEST);
-        GLRenderer::scissor((int)(mainX + 12.f), wh - (int)(mainY + 68.f), (int)(mainW - 24.f), 26);
-        {
-            const std::string& it = pluginInputPanel_.text;
-            size_t ic = std::min(pluginInputPanel_.cur, it.size()), ia = std::min(pluginInputPanel_.anc, it.size());
-            if (ic != ia) {
-                size_t a = std::min(ic, ia), b = std::max(ic, ia);
-                float sx = mainX + 16.f + fontAtlas().measureText(it.substr(0, a)), sw = fontAtlas().measureText(it.substr(a, b - a));
-                addSolid(sx, mainY + 46.f, sx + sw, mainY + 66.f, 0.22f, 0.36f, 0.65f, 0.95f);
-                flushSolid();
-            }
-            fontAtlas().drawText(it, mainX + 16.f, mainY + 48.f, 0.94f, 0.94f, 0.96f, 1.f);
-            float tw = fontAtlas().measureText(it.substr(0, ic));
-            uint32_t blink = (SDL_GetTicks() / 500) % 2;
-            if (!blink) fontAtlas().drawText("|", mainX + 16.f + tw, mainY + 48.f, accentColor_.r, accentColor_.g, accentColor_.b, 1.f);
-        }
-        glDisable(GL_SCISSOR_TEST);
+        uiFontAtlas().drawTextClipped(pluginInputPanel_.caption.empty() ? "Input:" : pluginInputPanel_.caption, mainX + 14.f, mainY + 14.f, mainX + 14.f, mainX + mainW - 14.f, 0.88f, 0.88f, 0.90f, 1.f);
+        drawInput(fontAtlas(), pluginInputPanel_.text, pluginInputPanel_.cur, pluginInputPanel_.anc, mainX + 16.f, mainY + 41.f, 28.f, mainX + mainW - 16.f, (SDL_GetTicks() / 500) % 2 == 0);
     }
-    // autocomplete popup
-    if (acActive_ && !acItems_.empty() && !deferPopupDraw_) {
-        size_t cur = selections_[0].cursor, ls = lineStart(cur);
-        float cx = drawTextX + fontAtlas().measureText(std::string_view(textBuffer.data()+ls, cur-ls));
-        size_t cl = lineOfPos(cur);
-        float cy = textOriginY + cl * lineStep - scrollY_ + fontAtlas().ascent() - fontAtlas().descent() + 4.f;
-        float acW = 220.f, itemH = 22.f, acH = acItems_.size() * itemH + 4.f;
-        auto ar = [&](float x0,float y0,float x1,float y1,float r,float g,float b,float a) {
-            addSolid(x0, y0, x1, y1, r, g, b, a);
-        };
-        ar(cx, cy, cx + acW, cy + acH, UIC(0.17f, 0.19f, 0.23f), 0.98f);
-        if (acSelected_ >= 0 && acSelected_ < (int)acItems_.size())
-            ar(cx + 2, cy + 2 + acSelected_ * itemH, cx + acW - 2, cy + 2 + (acSelected_ + 1) * itemH, UIC(0.24f, 0.27f, 0.32f), 1.f);
-        flushSolid();
-        for (int i = 0; i < (int)acItems_.size(); ++i) {
-            float b = (i == acSelected_) ? 1.f : 0.7f;
-            fontAtlas().drawText(acItems_[i], cx + 8, cy + 4 + i * itemH, b, b, b, 1.f);
-        }
-    }
-
-    if (statusPopup_ != StatusPopup::None && !deferPopupDraw_) {
-        int itemCount = (statusPopup_ == StatusPopup::Indent) ? 8 : std::min(syntaxLangCount, 18);
-        // compute popup width from content
-        float maxTextW = 100.f;
-        if (statusPopup_ == StatusPopup::Indent) {
-            const char* indentItems[] = {"Indent Using Spaces","Indent Using Tabs","Tab Width: 2","Tab Width: 4","Tab Width: 8","Convert Indentation to Spaces","Convert Indentation to Tabs","Detect Indentation"};
-            for (auto* item : indentItems) { float w=fontAtlas().measureText(item)+48.f; if(w>maxTextW) maxTextW=w; }
-            float w=fontAtlas().measureText("Convert Indentation to Spaces")+32.f; if(w>maxTextW) maxTextW=w;
-        } else {
-            for (int i = 0; i < syntaxLangCount; ++i) { float w=fontAtlas().measureText(syntaxLanguages[i])+32.f; if(w>maxTextW) maxTextW=w; }
-        }
-        float popW = maxTextW, popH = itemCount * 24.f + 4.f;
-        std::vector<float> pv;
-        auto ar = [&](float x0,float y0,float x1,float y1,float r,float g,float b,float a) {
-            pv.insert(pv.end(),{x0,y0,0,0,r,g,b,a, x0,y1,0,0,r,g,b,a, x1,y1,0,0,r,g,b,a, x0,y0,0,0,r,g,b,a, x1,y1,0,0,r,g,b,a, x1,y0,0,0,r,g,b,a});
-        };
-        ar(popupX_, popupY_, popupX_ + popW, popupY_ + popH, UIC(0.18f, 0.18f, 0.21f), 0.98f);
-        ar(popupX_, popupY_, popupX_ + popW, popupY_ + 1, UIC(0.3f, 0.3f, 0.35f), 1.f);
-        if (popupSelected_ >= 0 && popupSelected_ < itemCount)
-            ar(popupX_ + 2, popupY_ + 2 + popupSelected_ * 24.f, popupX_ + popW - 2, popupY_ + 2 + (popupSelected_ + 1) * 24.f, UIC(0.25f, 0.30f, 0.45f), 1.f);
-        GLRenderer::setDrawMode(2); glBindVertexArray(gl_vao()); glBindBuffer(GL_ARRAY_BUFFER, gl_vbo()); glBufferData(GL_ARRAY_BUFFER, pv.size()*sizeof(float), pv.data(), GL_DYNAMIC_DRAW); glBindTexture(GL_TEXTURE_2D, 0); glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(pv.size()/8)); glBindVertexArray(0); GLRenderer::setDrawMode(0);
-        glEnable(GL_SCISSOR_TEST);
-        GLRenderer::scissor((int)popupX_, wh - (int)(popupY_ + popH + 2), (int)popW + 2, (int)popH + 2);
-        if (statusPopup_ == StatusPopup::Indent) {
-            const char* indentItems[] = {"Indent Using Spaces","Indent Using Tabs","Tab Width: 2","Tab Width: 4","Tab Width: 8","Convert Indentation to Spaces","Convert Indentation to Tabs","Detect Indentation"};
-            for (int i = 0; i < itemCount; ++i) {
-                bool active = (i == 0 && !useTabs_) || (i == 1 && useTabs_) || (i == 2 && tabSize_ == 2) || (i == 3 && tabSize_ == 4) || (i == 4 && tabSize_ == 8);
-                if (active) fontAtlas().drawText("\xe2\x80\xa2", popupX_ + 8, popupY_ + 6 + i * 24.f, 0.9f, 0.9f, 1.f, 1.f);
-                float b = active ? 0.9f : 0.7f;
-                fontAtlas().drawText(indentItems[i], popupX_ + 24, popupY_ + 6 + i * 24.f, b, b, active ? 1.f : 0.75f, 1.f);
-            }
-        } else {
-            for (int row = 0; row < itemCount; ++row) {
-                int i = popupScroll_ + row;
-                if (i >= syntaxLangCount) break;
-                float b = (syntax_->languageName() == syntaxLanguages[i]) ? 1.f : 0.7f;
-                if (syntax_->languageName() == syntaxLanguages[i])
-                    fontAtlas().drawText("\xe2\x80\xa2", popupX_ + 8, popupY_ + 6 + row * 24.f, 0.9f, 0.9f, 1.f, 1.f);
-                fontAtlas().drawText(syntaxLanguages[i], popupX_ + 24, popupY_ + 6 + row * 24.f, b, b, b, 1.f);
-            }
-        }
-        glDisable(GL_SCISSOR_TEST);
+    const size_t caretLineStart = lineStart(selections_[0].cursor);
+    const float caretListX = drawTextX + fontAtlas().measureText(std::string_view(textBuffer.data() + caretLineStart, selections_[0].cursor - caretLineStart));
+    const float caretListY = textOriginY + lineOfPos(selections_[0].cursor) * lineStep - scrollY_ + fontAtlas().ascent() - fontAtlas().descent() + 4.f;
+    if (!deferPopupDraw_) {
+        OpenPopup popup;
+        if (!titlebar_->isMenuOpen() && describeOpenPopup(popup, caretListX, caretListY)) drawPopupList(*popup.font, popup.view, popup.rows);
     }
 
     if (titlebar_->isMenuOpen() && deferPopupDraw_) titlebar_->deferMenuDraw();
@@ -7209,25 +7115,20 @@ void Application::render() {
     drawDialogs(fww, fwh);
     if (closeConfirmOpen_) {
         std::string name = closeConfirmIndex_ < tabs_.size() ? tabs_[closeConfirmIndex_].fileName : openFile_;
-        CloseConfirmLayout dlg = makeCloseConfirmLayout(fontAtlas(), fww, fwh, name);
-        std::vector<float> mv;
-        auto ar = [&](float x0,float y0,float x1,float y1,float r,float g,float b,float a) {
-            mv.insert(mv.end(),{x0,y0,0,0,r,g,b,a, x0,y1,0,0,r,g,b,a, x1,y1,0,0,r,g,b,a, x0,y0,0,0,r,g,b,a, x1,y1,0,0,r,g,b,a, x1,y0,0,0,r,g,b,a});
-        };
-        ar(dlg.mx, dlg.my, dlg.mx + dlg.mw, dlg.my + dlg.mh, UIC(0.17f, 0.17f, 0.20f), 0.98f);
-        ar(dlg.mx, dlg.my, dlg.mx + dlg.mw, dlg.my + 1.f, UIC(0.35f, 0.35f, 0.40f), 1.f);
-        ar(dlg.saveX, dlg.by, dlg.saveX + dlg.saveW, dlg.by + dlg.bh, UIC(0.24f, 0.28f, 0.34f), 1.f);
-        ar(dlg.dontSaveX, dlg.by, dlg.dontSaveX + dlg.dontSaveW, dlg.by + dlg.bh, UIC(0.24f, 0.28f, 0.34f), 1.f);
-        ar(dlg.cancelX, dlg.by, dlg.cancelX + dlg.cancelW, dlg.by + dlg.bh, UIC(0.24f, 0.28f, 0.34f), 1.f);
-        GLRenderer::setDrawMode(2); glBindVertexArray(gl_vao()); glBindBuffer(GL_ARRAY_BUFFER, gl_vbo());
-        glBufferData(GL_ARRAY_BUFFER, mv.size()*sizeof(float), mv.data(), GL_DYNAMIC_DRAW);
-        glBindTexture(GL_TEXTURE_2D, 0); glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(mv.size()/8)); glBindVertexArray(0); GLRenderer::setDrawMode(0);
-        std::string prompt = fitText(fontAtlas(), "Save changes to " + name + " before closing?", dlg.mw - 44.f);
-        fontAtlas().drawText(prompt, dlg.mx + 22.f, dlg.my + 28.f, 0.86f, 0.86f, 0.88f, 1.f);
-        auto drawCenteredButtonText = [&](const std::string& label, float x, float w) {
-            float textW = fontAtlas().measureText(label);
-            fontAtlas().drawText(label, x + (w - textW) * 0.5f, dlg.by + 6.f, 0.82f, 0.82f, 0.86f, 1.f);
-        };
+        CloseConfirmLayout dlg = makeCloseConfirmLayout(uiFontAtlas(), fww, fwh, name);
+        const auto& ui = UiTheme::instance();
+        FontAtlas& font = uiFontAtlas();
+        Shapes::rect(solidVerts_, 0.f, titlebar_->height(), fww, fwh, ThemeColor{0.f, 0.f, 0.f, 1.f}, 0.35f);
+        Shapes::panel(solidVerts_, dlg.mx, dlg.my, dlg.mx + dlg.mw, dlg.my + dlg.mh, 8.f, ui.surface(), ui.edge());
+        auto over = [&](float x, float w) { return mouseX_ >= x && mouseX_ < x + w && mouseY_ >= dlg.by && mouseY_ < dlg.by + dlg.bh; };
+        const ThemeColor primary = ui.m(0.22f, 0.40f, 0.66f), primaryHot = ui.m(0.27f, 0.47f, 0.75f);
+        Shapes::roundRect(solidVerts_, dlg.saveX, dlg.by, dlg.saveX + dlg.saveW, dlg.by + dlg.bh, 4.f, over(dlg.saveX, dlg.saveW) ? primaryHot : primary);
+        Shapes::roundRect(solidVerts_, dlg.dontSaveX, dlg.by, dlg.dontSaveX + dlg.dontSaveW, dlg.by + dlg.bh, 4.f, over(dlg.dontSaveX, dlg.dontSaveW) ? ui.buttonHot() : ui.button());
+        Shapes::roundRect(solidVerts_, dlg.cancelX, dlg.by, dlg.cancelX + dlg.cancelW, dlg.by + dlg.bh, 4.f, over(dlg.cancelX, dlg.cancelW) ? ui.buttonHot() : ui.button());
+        flushSolid();
+        std::string prompt = fitText(font, "Save changes to " + name + " before closing?", dlg.mw - 44.f);
+        font.drawText(prompt, dlg.mx + (dlg.mw - font.measureText(prompt)) * 0.5f, dlg.my + 30.f, 0.92f, 0.92f, 0.94f, 1.f);
+        auto drawCenteredButtonText = [&](const std::string& label, float x, float w) { font.drawText(label, x + (w - font.measureText(label)) * 0.5f, dlg.by + (dlg.bh - font.lineHeight()) * 0.5f, 0.92f, 0.92f, 0.94f, 1.f); };
         drawCenteredButtonText("Save", dlg.saveX, dlg.saveW);
         drawCenteredButtonText("Don't Save", dlg.dontSaveX, dlg.dontSaveW);
         drawCenteredButtonText("Cancel", dlg.cancelX, dlg.cancelW);
@@ -7250,7 +7151,7 @@ void Application::render() {
     // render overflow popups to a separate native-shaped window where the platform supports it.
     if (externalPopupWindow && tabDragging_ && tabDragIndex_ < tabs_.size()) {
         std::string label = tabs_[tabDragIndex_].fileName.empty() ? "untitled" : tabs_[tabDragIndex_].fileName;
-        float textW = fontAtlas().measureText(label);
+        float textW = uiFontAtlas().measureText(label);
         int ghostW = static_cast<int>(std::ceil(std::clamp(textW + 52.f, 124.f, 320.f)));
         int ghostH = static_cast<int>(tabBarH_);
         int globalX = 0, globalY = 0;
@@ -7258,24 +7159,13 @@ void Application::render() {
         renderPopupToWindow(globalX - ghostW / 2, globalY - ghostH / 2, ghostW, ghostH);
         clearPopupWindowShape();
 
-        auto drawRect = [](std::vector<float>& verts, float x0,float y0,float x1,float y1,float r,float g,float b,float a) {
-            verts.insert(verts.end(),{x0,y0,0,0,r,g,b,a, x0,y1,0,0,r,g,b,a, x1,y1,0,0,r,g,b,a, x0,y0,0,0,r,g,b,a, x1,y1,0,0,r,g,b,a, x1,y0,0,0,r,g,b,a});
-        };
-        auto flush = [](std::vector<float>& verts) {
-            if (verts.empty()) return;
-            GLRenderer::setDrawMode(2); glBindVertexArray(gl_vao()); glBindBuffer(GL_ARRAY_BUFFER, gl_vbo());
-            glBufferData(GL_ARRAY_BUFFER, verts.size()*sizeof(float), verts.data(), GL_DYNAMIC_DRAW);
-            glBindTexture(GL_TEXTURE_2D, 0); glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(verts.size()/8));
-            glBindVertexArray(0); GLRenderer::setDrawMode(0); verts.clear();
-        };
-
         std::vector<float> gv;
-        drawRect(gv, 0.f, 0.f, static_cast<float>(ghostW), static_cast<float>(ghostH), UIC(0.18f, 0.18f, 0.21f), 0.98f);
-        drawRect(gv, 0.f, static_cast<float>(ghostH) - 2.f, static_cast<float>(ghostW), static_cast<float>(ghostH), 0.28f, 0.78f, 0.74f, 1.f);
-        if (tabs_[tabDragIndex_].dirty)
-            drawRect(gv, static_cast<float>(ghostW) - 20.f, 13.f, static_cast<float>(ghostW) - 14.f, 19.f, 0.85f, 0.66f, 0.22f, 1.f);
-        flush(gv);
-        fontAtlas().drawTextClipped(label, 12.f, 8.f, 10.f, static_cast<float>(ghostW) - 36.f, 0.88f, 0.88f, 0.90f, 1.f);
+        const auto& ui = UiTheme::instance();
+        Shapes::rect(gv, 0.f, 0.f, static_cast<float>(ghostW), static_cast<float>(ghostH), ui.surface());
+        Shapes::rect(gv, 0.f, static_cast<float>(ghostH) - 2.f, static_cast<float>(ghostW), static_cast<float>(ghostH), ui.accent());
+        if (tabs_[tabDragIndex_].dirty) Shapes::circle(gv, static_cast<float>(ghostW) - 17.f, ghostH * 0.5f, 3.f, ThemeColor{0.85f, 0.66f, 0.22f, 1.f});
+        GLRenderer::drawSolid(gv);
+        uiFontAtlas().drawTextClipped(label, 12.f, (ghostH - uiFontAtlas().lineHeight()) * 0.5f, 10.f, static_cast<float>(ghostW) - 26.f, 0.92f, 0.92f, 0.94f, 1.f);
 
         GLRenderer::endFrame();
         SDL_GL_SwapWindow(popupWin_);
@@ -7283,147 +7173,21 @@ void Application::render() {
         resizeRendererForWindow(window_);
         return;
     }
-    bool hasPopup = false;
     float mainX = 0.f, mainY = 0.f, mainW = 0.f, mainH = 0.f;
-    enum class PopupKind { None, Menu, TabDropdown, TabContext, SidebarContext, EditorContext, Status, Autocomplete } popupKind = PopupKind::None;
-    if (titlebar_->isMenuOpen()) {
-        titlebar_->getMenuPopupBounds(uiFontAtlas(), mainX, mainY, mainW, mainH);
-        popupKind = PopupKind::Menu; hasPopup = true;
-    } else if (tabDropdownOpen_) {
-        mainX = tabChevronX_; mainY = titlebar_->height() + tabBarH_;
-        mainW = 260.f; mainH = static_cast<float>(tabs_.size()) * 24.f + 4.f;
-        popupKind = PopupKind::TabDropdown; hasPopup = true;
-    } else if (tabContextOpen_) {
-        mainX = tabContextX_; mainY = tabContextY_;
-        int itemCount = tabContextIndex_ != activeTab_ ? 14 : 13;
-        mainW = tabContextMenuWidth(fontAtlas()); mainH = 4.f + itemCount * 24.f;
-        popupKind = PopupKind::TabContext; hasPopup = true;
-    } else if (editorContextOpen_) {
-        mainX = editorContextX_; mainY = editorContextY_;
-        mainW = 260.f; mainH = 4.f + editorContextItems_.size() * 24.f;
-        popupKind = PopupKind::EditorContext; hasPopup = true;
-    } else if (sidebarContextOpen_) {
-        mainX = sidebarContextX_; mainY = sidebarContextY_;
-        mainW = 260.f; mainH = 4.f + sidebarContextItems_.size() * 24.f;
-        popupKind = PopupKind::SidebarContext; hasPopup = true;
-    } else if (statusPopup_ != StatusPopup::None) {
-        int itemCount = (statusPopup_ == StatusPopup::Indent) ? 8 : std::min(syntaxLangCount, 18);
-        float maxTextW = 100.f;
-        if (statusPopup_ == StatusPopup::Indent) {
-            const char* indentItems[] = {"Indent Using Spaces","Indent Using Tabs","Tab Width: 2","Tab Width: 4","Tab Width: 8","Convert Indentation to Spaces","Convert Indentation to Tabs","Detect Indentation"};
-            for (auto* item : indentItems) maxTextW = std::max(maxTextW, fontAtlas().measureText(item) + 48.f);
-        } else {
-            for (int i = 0; i < syntaxLangCount; ++i) maxTextW = std::max(maxTextW, fontAtlas().measureText(syntaxLanguages[i]) + 32.f);
-        }
-        mainX = popupX_; mainY = popupY_; mainW = maxTextW; mainH = itemCount * 24.f + 4.f;
-        popupKind = PopupKind::Status; hasPopup = true;
-    } else if (acActive_ && !acItems_.empty()) {
-        size_t cur = selections_[0].cursor, ls = lineStart(cur);
-        size_t cl = lineOfPos(cur);
-        mainX = drawTextX + fontAtlas().measureText(std::string_view(textBuffer.data()+ls, cur-ls));
-        mainY = textOriginY + cl * lineStep - scrollY_ + fontAtlas().ascent() - fontAtlas().descent() + 4.f;
-        mainW = 220.f; mainH = static_cast<float>(acItems_.size()) * 22.f + 4.f;
-        popupKind = PopupKind::Autocomplete; hasPopup = true;
-    }
+    const bool menuPopup = titlebar_->isMenuOpen();
+    OpenPopup popup;
+    const bool hasPopup = menuPopup || describeOpenPopup(popup, caretListX, caretListY);
+    if (menuPopup) titlebar_->getMenuPopupBounds(uiFontAtlas(), mainX, mainY, mainW, mainH);
+    else if (hasPopup) { mainX = popup.view.x; mainY = popup.view.y; mainW = popup.view.w; mainH = popup.view.height(popup.rows.size()); }
     if (externalPopupWindow && hasPopup && mainW > 1.f && mainH > 1.f) {
         int winX = 0, winY = 0; SDL_GetWindowPosition(window_, &winX, &winY);
         popupMainX_ = mainX; popupMainY_ = mainY; popupMainW_ = mainW; popupMainH_ = mainH;
         renderPopupToWindow(winX + static_cast<int>(mainX), winY + static_cast<int>(mainY), static_cast<int>(mainW), static_cast<int>(mainH));
-        if (popupKind == PopupKind::Menu) shapePopupWindowForMenu();
-        else clearPopupWindowShape();
-        auto drawRect = [](std::vector<float>& verts, float x0,float y0,float x1,float y1,float r,float g,float b,float a) {
-            verts.insert(verts.end(),{x0,y0,0,0,r,g,b,a, x0,y1,0,0,r,g,b,a, x1,y1,0,0,r,g,b,a, x0,y0,0,0,r,g,b,a, x1,y1,0,0,r,g,b,a, x1,y0,0,0,r,g,b,a});
-        };
-        auto flush = [](std::vector<float>& verts) {
-            if (verts.empty()) return;
-            GLRenderer::setDrawMode(2); glBindVertexArray(gl_vao()); glBindBuffer(GL_ARRAY_BUFFER, gl_vbo());
-            glBufferData(GL_ARRAY_BUFFER, verts.size()*sizeof(float), verts.data(), GL_DYNAMIC_DRAW);
-            glBindTexture(GL_TEXTURE_2D, 0); glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(verts.size()/8));
-            glBindVertexArray(0); GLRenderer::setDrawMode(0); verts.clear();
-        };
-        if (popupKind == PopupKind::Menu) {
-            titlebar_->drawMenuPopup(uiFontAtlas(), mainX, mainY);
-        } else if (popupKind == PopupKind::TabDropdown) {
-            std::vector<float> pv;
-            float itemH = 24.f;
-            drawRect(pv, 0, 0, mainW, mainH, UIC(0.17f, 0.17f, 0.20f), 0.98f);
-            if (tabDropdownHover_ >= 0 && tabDropdownHover_ < (int)tabs_.size())
-                drawRect(pv, 2, 2 + tabDropdownHover_ * itemH, mainW - 2, 2 + (tabDropdownHover_ + 1) * itemH, UIC(0.25f, 0.30f, 0.45f), 1.f);
-            flush(pv);
-            for (size_t i = 0; i < tabs_.size(); ++i) {
-                std::string label = tabs_[i].fileName.empty() ? "untitled" : tabs_[i].fileName;
-                if (tabs_[i].dirty) label += "\xe2\x80\xa2";
-                float b = i == activeTab_ ? 0.95f : 0.70f;
-                fontAtlas().drawText(label, 10.f, 6.f + i * itemH, b, b, b + 0.03f, 1.f);
-            }
-        } else if (popupKind == PopupKind::TabContext) {
-            std::vector<float> cv; float itemH = 24.f;
-            int itemCount = tabContextIndex_ != activeTab_ ? 14 : 13;
-            drawRect(cv, 0, 0, mainW, mainH, UIC(0.17f, 0.17f, 0.20f), 0.98f);
-            for (int i = 0; i < itemCount; ++i) if (!kTabContextItems[i][0]) drawRect(cv, 8.f, 13.f + i * itemH, mainW - 8.f, 14.f + i * itemH, UIC(0.3f, 0.3f, 0.33f), 1.f);
-            if (tabContextHover_ >= 0 && tabContextHover_ < itemCount && kTabContextItems[tabContextHover_][0]) drawRect(cv, 2, 2 + tabContextHover_ * itemH, mainW - 2, 2 + (tabContextHover_ + 1) * itemH, UIC(0.25f, 0.30f, 0.45f), 1.f);
-            flush(cv);
-            for (int i = 0; i < itemCount; ++i) if (kTabContextItems[i][0]) {
-                bool greyed = (i == 2 && tabContextIndex_ >= tabs_.size() - 1) || (i == 3 && tabContextIndex_ == 0);
-                float a = greyed ? 0.4f : 1.f;
-                fontAtlas().drawText(kTabContextItems[i], 10.f, 6.f + i * itemH, 0.78f * a, 0.78f * a, 0.82f * a, a);
-            }
-        } else if (popupKind == PopupKind::SidebarContext) {
-            std::vector<float> cv; float itemH = 24.f;
-            drawRect(cv, 0, 0, mainW, mainH, UIC(0.17f, 0.17f, 0.20f), 0.98f);
-            for (int i = 0; i < (int)sidebarContextItems_.size(); ++i) {
-                if (sidebarContextItems_[i].separator) drawRect(cv, 8.f, 13.f + i * itemH, mainW - 8.f, 14.f + i * itemH, UIC(0.3f, 0.3f, 0.33f), 1.f);
-            }
-            if (sidebarContextHover_ >= 0 && sidebarContextHover_ < (int)sidebarContextItems_.size())
-                drawRect(cv, 2, 2 + sidebarContextHover_ * itemH, mainW - 2, 2 + (sidebarContextHover_ + 1) * itemH, UIC(0.25f, 0.30f, 0.45f), 1.f);
-            flush(cv);
-            for (int i = 0; i < (int)sidebarContextItems_.size(); ++i)
-                if (!sidebarContextItems_[i].separator) fontAtlas().drawText(sidebarContextItems_[i].label, 10.f, 6.f + i * itemH, 0.78f, 0.78f, 0.82f, 1.f);
-        } else if (popupKind == PopupKind::EditorContext) {
-            std::vector<float> cv; float itemH = 24.f;
-            drawRect(cv, 0, 0, mainW, mainH, UIC(0.17f, 0.17f, 0.20f), 0.98f);
-            for (int i = 0; i < (int)editorContextItems_.size(); ++i)
-                if (editorContextItems_[i].separator) drawRect(cv, 8.f, 13.f + i * itemH, mainW - 8.f, 14.f + i * itemH, UIC(0.3f, 0.3f, 0.33f), 1.f);
-            if (editorContextHover_ >= 0 && editorContextHover_ < (int)editorContextItems_.size())
-                drawRect(cv, 2, 2 + editorContextHover_ * itemH, mainW - 2, 2 + (editorContextHover_ + 1) * itemH, UIC(0.25f, 0.30f, 0.45f), 1.f);
-            flush(cv);
-            for (int i = 0; i < (int)editorContextItems_.size(); ++i)
-                if (!editorContextItems_[i].separator) fontAtlas().drawText(editorContextItems_[i].label, 10.f, 6.f + i * itemH, 0.78f, 0.78f, 0.82f, 1.f);
-        } else if (popupKind == PopupKind::Status) {
-            int itemCount = (statusPopup_ == StatusPopup::Indent) ? 8 : std::min(syntaxLangCount, 18);
-            std::vector<float> pv;
-            drawRect(pv, 0, 0, mainW, mainH, UIC(0.18f, 0.18f, 0.21f), 0.98f);
-            drawRect(pv, 0, 0, mainW, 1, UIC(0.3f, 0.3f, 0.35f), 1.f);
-            if (popupSelected_ >= 0 && popupSelected_ < itemCount)
-                drawRect(pv, 2, 2 + popupSelected_ * 24.f, mainW - 2, 2 + (popupSelected_ + 1) * 24.f, UIC(0.25f, 0.30f, 0.45f), 1.f);
-            flush(pv);
-            if (statusPopup_ == StatusPopup::Indent) {
-                const char* indentItems[] = {"Indent Using Spaces","Indent Using Tabs","Tab Width: 2","Tab Width: 4","Tab Width: 8","Convert Indentation to Spaces","Convert Indentation to Tabs","Detect Indentation"};
-                for (int i = 0; i < itemCount; ++i) {
-                    bool active = (i == 0 && !useTabs_) || (i == 1 && useTabs_) || (i == 2 && tabSize_ == 2) || (i == 3 && tabSize_ == 4) || (i == 4 && tabSize_ == 8);
-                    if (active) fontAtlas().drawText("\xe2\x80\xa2", 8.f, 6.f + i * 24.f, 0.9f, 0.9f, 1.f, 1.f);
-                    float b = active ? 0.9f : 0.7f;
-                    fontAtlas().drawText(indentItems[i], 24.f, 6.f + i * 24.f, b, b, active ? 1.f : 0.75f, 1.f);
-                }
-            } else {
-                for (int row = 0; row < itemCount; ++row) {
-                    int i = popupScroll_ + row;
-                    if (i >= syntaxLangCount) break;
-                    float b = (syntax_->languageName() == syntaxLanguages[i]) ? 1.f : 0.7f;
-                    if (syntax_->languageName() == syntaxLanguages[i]) fontAtlas().drawText("\xe2\x80\xa2", 8.f, 6.f + row * 24.f, 0.9f, 0.9f, 1.f, 1.f);
-                    fontAtlas().drawText(syntaxLanguages[i], 24.f, 6.f + row * 24.f, b, b, b, 1.f);
-                }
-            }
-        } else if (popupKind == PopupKind::Autocomplete) {
-            std::vector<float> av; float itemH = 22.f;
-            drawRect(av, 0, 0, mainW, mainH, UIC(0.17f, 0.19f, 0.23f), 0.98f);
-            if (acSelected_ >= 0 && acSelected_ < (int)acItems_.size())
-                drawRect(av, 2, 2 + acSelected_ * itemH, mainW - 2, 2 + (acSelected_ + 1) * itemH, UIC(0.24f, 0.27f, 0.32f), 1.f);
-            flush(av);
-            for (int i = 0; i < (int)acItems_.size(); ++i) {
-                float b = (i == acSelected_) ? 1.f : 0.7f;
-                fontAtlas().drawText(acItems_[i], 8.f, 4.f + i * itemH, b, b, b, 1.f);
-            }
+        if (menuPopup) { shapePopupWindowForMenu(); titlebar_->drawMenuPopup(uiFontAtlas(), mainX, mainY); }
+        else {
+            clearPopupWindowShape();
+            popup.view.x = popup.view.y = 0.f; popup.view.windowed = true;
+            drawPopupList(*popup.font, popup.view, popup.rows);
         }
         GLRenderer::endFrame();
         SDL_GL_SwapWindow(popupWin_);

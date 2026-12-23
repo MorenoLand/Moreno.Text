@@ -33,7 +33,7 @@ void Application::openPrompt(const std::string& caption, const std::string& init
     promptActive_ = true;
     promptCaption_ = caption;
     promptCallback_ = std::move(callback);
-    goto_.active = true; goto_.query = initial; goto_.selected = 0;
+    goto_.active = true; goto_.query = initial; goto_.anc = 0; goto_.cur = initial.size(); goto_.selected = 0;
     goto_.items.clear(); goto_.subtexts.clear(); goto_.data.clear(); goto_.scores.clear();
 }
 

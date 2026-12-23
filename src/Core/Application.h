@@ -59,7 +59,11 @@ struct FindState {
     bool regex = false;
     bool caseSensitive = false;
     bool wholeWord = false;
-    std::vector<size_t> matches;
+    bool preserveCase = false;
+    bool inSelection = false;
+    std::vector<std::pair<size_t, size_t>> scope;   // ranges searched while inSelection is on, valid for a text of scopeSize bytes
+    size_t scopeSize = 0;
+    std::vector<size_t> matches, lengths;
     size_t currentMatch = 0;
 };
 
@@ -179,6 +183,8 @@ public:
     static Application& instance();
     int run(int argc, char** argv);
     int runSelfTest(const std::string& resultPath);
+    int runSnapshots(const std::string& folder);
+    bool snapshotMode() const { return snapshotMode_; }
     bool isBorderlessMaximized() const { return borderlessMaximized_; }
     const AppPaths& paths() const { return paths_; }
     void quit() { running_ = false; }
@@ -372,6 +378,15 @@ public:
     void openMouseBindings();
     void showFileAssociations();   // choose which file extensions Moreno Text opens (Windows)
     bool handleDialogEvent(const SDL_Event& e);   // About and File Associations: true when the event was theirs
+    struct OpenPopup;
+    bool describeOpenPopup(OpenPopup& popup, float caretX, float caretY);
+    float statusPopupWidth();
+    float acListWidth();
+    static constexpr float kFindRowH = 32.f;
+    float findBarHeight() const { return find_.active ? (find_.replaceActive ? kFindRowH * 2.f : kFindRowH) : 0.f; }
+    struct FindBarLayout;
+    FindBarLayout findBarLayout(float windowW, float windowH) const;
+    float gotoPanelWidth(float windowW) const { return std::max(260.f, std::min(600.f, windowW - 48.f)); }
     void drawDialogs(float windowW, float windowH);
     bool aboutOpen_ = false;
     bool assocOpen_ = false;
@@ -610,6 +625,8 @@ private:
     void doRedo();
     void doReplace();
     void doReplaceAll();
+    std::vector<std::string> replacementTexts(size_t first, size_t count) const;
+    void toggleFindInSelection();
     std::string selectedTextOrLine() const;
     void copySelectionOrLine();
     void cutSelectionOrLine();
@@ -751,6 +768,7 @@ private:
     std::atomic<bool> sidebarWatchRunning_{false};
     std::atomic<bool> sidebarRefreshPending_{false};
     std::vector<UndoStep> undoStack_, redoStack_;
+    bool snapshotMode_ = false;   // drawing offscreen: popups stay inside the main frame
     bool noSession_ = false;   // self-test runs must not write the session
     size_t savedHash_ = 0;   // hash of the text as last saved or loaded; undo back to it clears the modified flag
     std::chrono::milliseconds undoWindow_{500};

@@ -1,0 +1,97 @@
+// `moreno_text.exe --snapshot <folder> [file or folder to open]` draws the main screens into an offscreen
+// buffer and writes them as PNG files, so the look of the interface can be checked without showing a window.
+#include "Core/Application.h"
+#include "Renderer/GLRenderer.h"
+#include "Renderer/FontAtlas.h"
+#include "UI/Titlebar.h"
+#include <GL/glew.h>
+#include <SDL2/SDL.h>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <vector>
+#include <zlib.h>
+
+namespace fs = std::filesystem;
+
+static void writePng(const fs::path& path, int w, int h, const std::vector<unsigned char>& rgb) {
+    auto be32 = [](std::string& out, uint32_t v) { for (int shift = 24; shift >= 0; shift -= 8) out += static_cast<char>((v >> shift) & 0xFF); };
+    std::string raw;
+    raw.reserve(static_cast<size_t>(h) * (static_cast<size_t>(w) * 3 + 1));
+    for (int y = h - 1; y >= 0; --y) { raw += '\0'; raw.append(reinterpret_cast<const char*>(&rgb[static_cast<size_t>(y) * w * 3]), static_cast<size_t>(w) * 3); }
+    uLongf packedSize = compressBound(static_cast<uLong>(raw.size()));
+    std::string packed(packedSize, '\0');
+    compress2(reinterpret_cast<Bytef*>(packed.data()), &packedSize, reinterpret_cast<const Bytef*>(raw.data()), static_cast<uLong>(raw.size()), 6);
+    packed.resize(packedSize);
+    std::ofstream out(path, std::ios::binary);
+    auto chunk = [&](const std::string& type, const std::string& data) {
+        std::string body = type + data, size, crc;
+        be32(size, static_cast<uint32_t>(data.size()));
+        be32(crc, static_cast<uint32_t>(crc32(0, reinterpret_cast<const Bytef*>(body.data()), static_cast<uInt>(body.size()))));
+        out << size << body << crc;
+    };
+    std::string header;
+    be32(header, static_cast<uint32_t>(w)); be32(header, static_cast<uint32_t>(h));
+    header += std::string("\x08\x02\x00\x00\x00", 5);
+    out << std::string("\x89PNG\r\n\x1a\n", 8);
+    chunk("IHDR", header); chunk("IDAT", packed); chunk("IEND", "");
+}
+
+int Application::runSnapshots(const std::string& folder) {
+    std::error_code ec;
+    fs::create_directories(folder, ec);
+    int w = 0, h = 0;
+    SDL_GL_GetDrawableSize(window_, &w, &h);
+    GLuint fbo = 0, color = 0;
+    glGenFramebuffers(1, &fbo); glGenTextures(1, &color);
+    glBindTexture(GL_TEXTURE_2D, color);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return 1;
+    auto save = [&](const char* name) {
+        std::vector<unsigned char> rgb(static_cast<size_t>(w) * h * 3);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
+        writePng(fs::path(folder) / (std::string(name) + ".png"), w, h, rgb);
+    };
+    auto shoot = [&](const char* name) { update(); render(); render(); save(name); };
+    auto motion = [&](int x, int y) { mouseX_ = x; mouseY_ = y; SDL_Event e{}; e.type = SDL_MOUSEMOTION; e.motion.x = x; e.motion.y = y; return e; };
+    auto press = [&](int x, int y) { SDL_Event e{}; e.type = SDL_MOUSEBUTTONDOWN; e.button.button = SDL_BUTTON_LEFT; e.button.clicks = 1; e.button.x = x; e.button.y = y; return e; };
+    int titleMid = static_cast<int>(titlebar_->height() / 2.f);
+    shoot("editor");
+    titlebar_->handleEvent(press(56, titleMid), window_);
+    shoot("menu");
+    titlebar_->handleEvent(motion(90, static_cast<int>(titlebar_->height()) + 100), window_);
+    shoot("menu_hover");
+    {   // the native popup window draws the same menu shifted to its own origin
+        float x = 0.f, y = 0.f, pw = 0.f, ph = 0.f;
+        titlebar_->getMenuPopupBounds(uiFontAtlas(), x, y, pw, ph);
+        GLRenderer::beginFrame();
+        glClearColor(30.f / 255.f, 30.f / 255.f, 30.f / 255.f, 1.f); glClear(GL_COLOR_BUFFER_BIT);
+        titlebar_->drawMenuPopup(uiFontAtlas(), x, y);
+        save("menu_window");
+        GLRenderer::endFrame();
+    }
+    titlebar_->closeMenuPopup();
+    motion(0, 0);
+    commandPalette(); shoot("palette"); commandPalette_.query = "sel"; commandPalette_.cursor = commandPalette_.anchor = 3; updateCommandPalette(); shoot("palette_query"); commandPalette_.active = false;
+    commandGotoSymbol(); shoot("goto_symbol"); goto_.active = false;
+    commandFind(); find_.query = "std"; find_.qCur = find_.qAnc = 3; findAllMatches(); shoot("find");
+    commandReplace(); motion(30, h - 40); shoot("replace"); motion(0, 0); find_.active = false;
+    motion(60, static_cast<int>(titlebar_->height()) + 18); tabHoverIndex_ = 0; dirty_ = true; tabs_[activeTab_].dirty = true; selections_[0] = SelRange(lineStartForLine(17), lineStartForLine(20) + 6); shoot("hover_selection");
+    dirty_ = false; tabs_[activeTab_].dirty = false; selections_[0] = SelRange(0); tabHoverIndex_ = static_cast<size_t>(-1); motion(0, 0);
+    tabDropdownOpen_ = true; shoot("tab_list"); tabDropdownOpen_ = false;
+    tabContextOpen_ = true; tabContextIndex_ = activeTab_; tabContextX_ = 260.f; tabContextY_ = 60.f; tabContextHover_ = 1; shoot("tab_menu"); tabContextOpen_ = false;
+    acActive_ = true; acItems_ = {"measureText", "measureCache_", "maxLineWidth_"}; acSelected_ = 0; shoot("autocomplete"); acActive_ = false; acItems_.clear();
+    closeConfirmOpen_ = true; closeConfirmIndex_ = activeTab_; shoot("close_confirm"); closeConfirmOpen_ = false;
+    showAbout(); shoot("about"); aboutOpen_ = false;
+    consoleOpen_ = true; shoot("console"); consoleOpen_ = false;
+    statusPopup_ = StatusPopup::Indent; popupX_ = 1000.f; popupY_ = 500.f; popupSelected_ = 1; shoot("indent_popup"); statusPopup_ = StatusPopup::None;
+    showFileAssociations(); shoot("associations"); assocOpen_ = false;
+    minimapVisible_ = false; shoot("no_minimap"); minimapVisible_ = true;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &fbo); glDeleteTextures(1, &color);
+    return 0;
+}

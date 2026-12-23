@@ -37,7 +37,7 @@ std::string lowered(std::string s) {
 
 void Application::openGotoWithPrefix(const std::string& prefix) {
     recordJump();
-    goto_.active = true; goto_.query = prefix; goto_.selected = 0; goto_.items.clear();
+    goto_.active = true; goto_.query = prefix; goto_.cur = goto_.anc = goto_.query.size(); goto_.selected = 0; goto_.items.clear();
     updateGotoResults();
 }
 
@@ -121,14 +121,8 @@ void Application::unindentSelection() {
 }
 
 size_t Application::matchLengthAt(size_t pos) const {
-    if (!find_.regex) return find_.query.size();
-    try {
-        std::regex re(find_.query, find_.caseSensitive ? std::regex::ECMAScript : (std::regex::ECMAScript | std::regex::icase));
-        std::smatch m;
-        auto begin = textBuffer.begin() + static_cast<std::ptrdiff_t>(pos);
-        if (std::regex_search(begin, textBuffer.end(), m, re, std::regex_constants::match_continuous)) return static_cast<size_t>(m.length());
-    } catch (...) {}
-    return 0;
+    auto it = std::lower_bound(find_.matches.begin(), find_.matches.end(), pos);
+    return it != find_.matches.end() && *it == pos ? find_.lengths[static_cast<size_t>(it - find_.matches.begin())] : 0;
 }
 
 void Application::selectMatch(size_t pos) {
@@ -143,9 +137,9 @@ void Application::findNext() {
     findAllMatches();
     if (find_.matches.empty() || selections_.empty()) return;
     auto& sel = selections_[0];
-    size_t from = sel.hasSelection() ? sel.max() : sel.cursor + 1;
+    size_t from = sel.hasSelection() ? sel.max() : sel.cursor;
     size_t idx = 0;
-    while (idx < find_.matches.size() && find_.matches[idx] < from) ++idx;
+    while (idx < find_.matches.size() && (find_.matches[idx] < from || (find_.matches[idx] == from && !find_.lengths[idx]))) ++idx;
     if (idx == find_.matches.size()) idx = 0;
     find_.currentMatch = idx;
     selectMatch(find_.matches[idx]);
@@ -349,10 +343,8 @@ void Application::openSyntaxPicker() {
 void Application::openIndentationPicker() {
     int ww = 0, wh = 0;
     SDL_GetWindowSize(window_, &ww, &wh);
-    std::string label = useTabs_ ? ("Tab Size: " + std::to_string(tabSize_)) : ("Spaces: " + std::to_string(tabSize_));
-    float indentW = fontAtlas().measureText(label), synW = fontAtlas().measureText(syntax_->languageName());
     statusPopup_ = StatusPopup::Indent;
-    popupX_ = static_cast<float>(ww) - indentW - synW - 32.f - 12.f;
+    popupX_ = std::max(0.f, std::min(statusbar_->indentLabelX(), static_cast<float>(ww) - 242.f));
     popupY_ = static_cast<float>(wh) - statusbar_->height() - 8 * 24.f - 4.f;
     popupSelected_ = 0; popupScroll_ = 0;
 }

@@ -4,6 +4,8 @@
 #include "Renderer/GLRenderer.h"
 #include "icon_data.h"
 #include "Theme/UiTheme.h"
+#include "UI/PopupList.h"
+#include "UI/Shapes.h"
 #include <GL/glew.h>
 #include <algorithm>
 #include <cstdio>
@@ -237,20 +239,17 @@ static float flyoutWidth(FontAtlas& font, const std::vector<TitlebarMenuItem>& i
         if (!item.shortcut.empty()) iw += font.measureText(item.shortcut) + 36.f;
         w = std::max(w, iw);
     }
-    return w;
+    return std::ceil(w);
 }
 
-static void flushSolid(std::vector<float>& v) {
-    if (v.empty()) return;
-    GLRenderer::setDrawMode(2);
-    glBindVertexArray(gl_vao());
-    glBindBuffer(GL_ARRAY_BUFFER, gl_vbo());
-    glBufferData(GL_ARRAY_BUFFER, v.size() * sizeof(float), v.data(), GL_DYNAMIC_DRAW);
-    glBindTexture(GL_TEXTURE_2D, 0);
-    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(v.size() / 8));
-    glBindVertexArray(0);
-    GLRenderer::setDrawMode(0);
-    v.clear();
+static std::vector<PopupRow> menuRows(const std::vector<TitlebarMenuItem>& items) {
+    std::vector<PopupRow> rows;
+    rows.reserve(items.size());
+    for (const auto& item : items) {
+        bool opens = item.submenu >= 0 || !item.children.empty() || item.shortcut == ">";
+        rows.push_back({item.label, opens ? std::string() : item.shortcut, item.separator, item.action || opens, false, opens});
+    }
+    return rows;
 }
 
 void Titlebar::getMenuBounds(float& x, float& y, float& w, float& h) const {
@@ -258,11 +257,11 @@ void Titlebar::getMenuBounds(float& x, float& y, float& w, float& h) const {
     y = height_;
     float itemH = 24.f;
     w = 150.f;
-    h = 2.f + static_cast<float>(menuItems_.size()) * itemH;
+    h = 4.f + static_cast<float>(menuItems_.size()) * itemH;
     if (submenuOpen_ >= 0 && submenuOpen_ < static_cast<int>(submenus_.size())) {
         w = 480.f;
         float sy = 2.f + static_cast<float>(submenuOpen_) * itemH;
-        float sh = sy + 2.f + static_cast<float>(submenus_[submenuOpen_].size()) * itemH;
+        float sh = sy + 4.f + static_cast<float>(submenus_[submenuOpen_].size()) * itemH;
         if (sh > h) h = sh;
     }
 }
@@ -288,10 +287,11 @@ void Titlebar::getMenuPopupBounds(FontAtlas& font, float& x, float& y, float& w,
             maxY = std::max(maxY, ry + rh);
         }
     }
-    x = static_cast<float>(minX) - 3.f;
-    y = height_ + static_cast<float>(minY) - 3.f;
-    w = static_cast<float>(maxX - minX) + 6.f;
-    h = static_cast<float>(maxY - minY) + 6.f;
+    const float margin = isSinglePanelMenu() ? 0.f : 3.f;
+    x = static_cast<float>(minX) - margin;
+    y = height_ + static_cast<float>(minY) - margin;
+    w = static_cast<float>(maxX - minX) + margin * 2.f;
+    h = static_cast<float>(maxY - minY) + margin * 2.f;
 }
 
 bool Titlebar::getMenuFlyoutRect(FontAtlas& font, SDL_Rect& rect) const {
@@ -299,7 +299,7 @@ bool Titlebar::getMenuFlyoutRect(FontAtlas& font, SDL_Rect& rect) const {
     getMenuPanelRects(font, 32000, 32000, mainRect, submenuRect, hasSubmenu);
     const auto* fly = currentFlyout();
     if (!hasSubmenu || !fly) return false;
-    rect = {submenuRect.x + submenuRect.w + 2, submenuRect.y + 2 + submenuHovered_ * 24, static_cast<int>(flyoutWidth(font, *fly)) + 1, 2 + flyoutRows(fly->size()) * 24 + 1};
+    rect = {submenuRect.x + submenuRect.w + 2, submenuRect.y + 2 + submenuHovered_ * 24, static_cast<int>(flyoutWidth(font, *fly)) + 1, 4 + flyoutRows(fly->size()) * 24 + 1};
     return true;
 }
 
@@ -308,10 +308,10 @@ void Titlebar::getMenuPanelRects(FontAtlas& font, int windowW, int windowH, SDL_
     for (auto& item : menuItems_) {
         float w = font.measureText(item.label);
         if (!item.shortcut.empty()) w += font.measureText(item.shortcut) + 24.f;
-        if (w + 32.f > maxW) maxW = w + 32.f;
+        if (w + 32.f > maxW) maxW = std::ceil(w + 32.f);
     }
     float itemH = 24.f;
-    float ddW = maxW, ddH = 2.f + static_cast<float>(menuItems_.size()) * itemH;
+    float ddW = maxW, ddH = 4.f + static_cast<float>(menuItems_.size()) * itemH;
     mainRect = {0, 0, static_cast<int>(ddW + 1.f), static_cast<int>(ddH + 1.f)};
     if (barMode_) { ddW = -2.f; mainRect = {static_cast<int>(barAnchorX_), 0, 0, 0}; }
     hasSubmenu = submenuOpen_ >= 0 && submenuOpen_ < static_cast<int>(submenus_.size());
@@ -322,11 +322,11 @@ void Titlebar::getMenuPanelRects(FontAtlas& font, int windowW, int windowH, SDL_
     for (auto& item : sm) {
         float w = font.measureText(item.label);
         if (!item.shortcut.empty()) w += font.measureText(item.shortcut) + 36.f;
-        if (w + 48.f > sw) sw = w + 48.f;
+        if (w + 48.f > sw) sw = std::ceil(w + 48.f);
     }
     float sx = ddW + 2.f, sy = 2.f + submenuOpen_ * itemH;
     if (barMode_) { sx = barAnchorX_; sy = 0.f; }
-    float maxH = windowH * 0.8f, sh = 2.f + sm.size() * itemH;
+    float maxH = windowH - 16.f, sh = 4.f + sm.size() * itemH;
     if (sy + sh > windowH - 8.f) sy = windowH - sh - 8.f;
     if (sh > maxH) sh = maxH;
     if (windowW < 30000 && sx + sw > windowW - 4.f) sx = -sw - 2.f;
@@ -349,13 +349,13 @@ void Titlebar::drawMenuPopup(FontAtlas& font, float ox, float oy) {
     for (auto& item : menuItems_) {
         float w = font.measureText(item.label);
         if (!item.shortcut.empty()) w += font.measureText(item.shortcut) + 24.f;
-        if (w + 32.f > maxW) maxW = w + 32.f;
+        if (w + 32.f > maxW) maxW = std::ceil(w + 32.f);
     }
     float ddX = -ox, ddY = height_ - oy;
     float itemH = 24.f;
     int visibleCount = (int)menuItems_.size();
     float arrowH = 0.f;
-    float ddW = maxW, ddH = 2.f + visibleCount * itemH + arrowH * 2.f;
+    float ddW = maxW, ddH = 4.f + visibleCount * itemH + arrowH * 2.f;
     if (barMode_) {   // no vertical list: a zero-size anchor placed so the dropdown lands right under its bar label
         ddW = -2.f; ddH = 0.f; visibleCount = 0;
         ddX = barAnchorX_ - ox; ddY = height_ - oy - 2.f - static_cast<float>(std::max(0, submenuOpen_)) * itemH;
@@ -363,35 +363,13 @@ void Titlebar::drawMenuPopup(FontAtlas& font, float ox, float oy) {
     lastMenuX_ = ddX + ox; lastMenuY_ = ddY + oy; lastMenuW_ = ddW; lastMenuH_ = ddH;
     lastHasSubmenu_ = false; lastSubmenuW_ = 0.f; lastSubmenuH_ = 0.f;
     lastHasRecent_ = false; lastRecentW_ = 0.f; lastRecentH_ = 0.f;
-    std::vector<float> v;
-    auto ar = [&](float x0,float y0,float x1,float y1,float r,float g,float b,float a) {
-        v.insert(v.end(),{x0,y0,0,0,r,g,b,a, x0,y1,0,0,r,g,b,a, x1,y1,0,0,r,g,b,a, x0,y0,0,0,r,g,b,a, x1,y1,0,0,r,g,b,a, x1,y0,0,0,r,g,b,a});
+    const bool windowed = ox != 0.f || oy != 0.f;
+    auto list = [&](float x, float y, float w, int hover, int first, int visible, const std::vector<TitlebarMenuItem>& items) {
+        PopupListView view;
+        view.x = x; view.y = y; view.w = w; view.rowH = itemH; view.hover = hover; view.first = first; view.visible = visible; view.windowed = windowed; view.framed = !isSinglePanelMenu();
+        drawPopupList(font, view, menuRows(items));
     };
-    if (!barMode_) {
-    ar(ddX, ddY, ddX + ddW, ddY + ddH, UIC(0.17f, 0.17f, 0.20f), 0.98f);
-    ar(ddX, ddY, ddX + ddW, ddY + 1, UIC(0.30f, 0.30f, 0.35f), 1.f);
-    }
-    if (!barMode_ && menuHovered_ >= menuScroll_ && menuHovered_ < menuScroll_ + visibleCount && !menuItems_[menuHovered_].separator)
-        ar(ddX + 2, ddY + arrowH + 2 + (menuHovered_ - menuScroll_) * itemH, ddX + ddW - 2, ddY + arrowH + 2 + (menuHovered_ - menuScroll_ + 1) * itemH, UIC(0.25f, 0.30f, 0.45f), 1.f);
-    flushSolid(v);
-    glEnable(GL_SCISSOR_TEST);
-    GLRenderer::scissor((int)ddX, wh - (int)(ddY + ddH + 4), (int)std::max(0.f, ddW), (int)(ddH + 4));
-    for (int i = menuScroll_; i < menuScroll_ + visibleCount && i < (int)menuItems_.size(); ++i) {
-        auto& item = menuItems_[i];
-        float rowY = ddY + arrowH + 2 + (i - menuScroll_) * itemH;
-        float iy = rowY + 4.f;
-        if (item.separator) {
-            ar(ddX + 8, rowY + 11, ddX + ddW - 8, rowY + 12, UIC(0.3f, 0.3f, 0.33f), 1.f);
-            flushSolid(v);
-            continue;
-        }
-        float ib = (menuHovered_ == i) ? 1.f : 0.88f;
-        if (!item.action && item.submenu < 0 && !item.separator) ib = 0.4f;
-        font.drawText(item.label, ddX + 12.f, iy, ib, ib, ib, 1.f);
-        if (!item.shortcut.empty())
-            font.drawText(item.shortcut, ddX + ddW - font.measureText(item.shortcut) - 12.f, iy, 0.5f, 0.5f, 0.55f, 1.f);
-    }
-    glDisable(GL_SCISSOR_TEST);
+    if (!barMode_) list(ddX, ddY, ddW, menuHovered_, menuScroll_, visibleCount, menuItems_);
     if (submenuOpen_ >= 0 && submenuOpen_ < (int)submenus_.size()) {
         auto& sm = submenus_[submenuOpen_];
         float sx = ddX + ddW + 2.f, sy = ddY + 2.f + submenuOpen_ * itemH;
@@ -399,40 +377,24 @@ void Titlebar::drawMenuPopup(FontAtlas& font, float ox, float oy) {
         for (auto& item : sm) {
             float w = font.measureText(item.label);
             if (!item.shortcut.empty()) w += font.measureText(item.shortcut) + 36.f;
-            if (w + 48.f > sw) sw = w + 48.f;
+            if (w + 48.f > sw) sw = std::ceil(w + 48.f);
         }
-        float sh = 2.f + static_cast<float>(sm.size()) * itemH;
+        float sh = 4.f + static_cast<float>(sm.size()) * itemH;
         bool popupLocal = ox != 0.f || oy != 0.f;
         if (!popupLocal) {
-            float maxH = wh * 0.8f;
+            float maxH = wh - 16.f;
             if (sy + sh > wh - 8.f) sy = wh - sh - 8.f;
             if (sh > maxH) sh = maxH;
             if (sx + sw > ww - 4.f) sx = ddX - sw - 2.f;
         }
         lastHasSubmenu_ = true; lastSubmenuX_ = sx + ox; lastSubmenuY_ = sy + oy; lastSubmenuW_ = sw; lastSubmenuH_ = sh;
-        v.clear();
-        ar(sx, sy, sx + sw, sy + sh, UIC(0.17f, 0.17f, 0.20f), 0.98f);
         if (submenuHovered_ >= (int)sm.size() || (submenuHovered_ >= 0 && sm[submenuHovered_].separator))
             submenuHovered_ = -1;
-        if (submenuHovered_ >= 0 && submenuHovered_ < (int)sm.size())
-            ar(sx + 2, sy + 2 + submenuHovered_ * itemH, sx + sw - 2, sy + 2 + (submenuHovered_ + 1) * itemH, UIC(0.25f, 0.30f, 0.45f), 1.f);
-        flushSolid(v);
-        glEnable(GL_SCISSOR_TEST);
-        GLRenderer::scissor((int)sx, wh - (int)(sy + sh), (int)sw, (int)sh);
-        for (int i = 0; i < (int)sm.size(); ++i) {
-            auto& item = sm[i];
-            float iy = sy + 6.f + i * itemH;
-            if (item.separator) { v.clear(); ar(sx + 8, sy + 13.f + i * itemH, sx + sw - 8, sy + 14.f + i * itemH, UIC(0.3f, 0.3f, 0.33f), 1.f); flushSolid(v); continue; }
-            float b = (submenuHovered_ == i) ? 1.f : 0.78f;
-            if (!item.action && !item.separator && !opensFlyout(item)) b = 0.4f;
-            font.drawText(item.label, sx + 12.f, iy, b, b, b, 1.f);
-            if (!item.shortcut.empty()) font.drawText(item.shortcut, sx + sw - font.measureText(item.shortcut) - 12.f, iy, 0.5f, 0.5f, 0.55f, 1.f);
-        }
-        glDisable(GL_SCISSOR_TEST);
+        list(sx, sy, sw, submenuHovered_, 0, std::max(1, static_cast<int>((sh - 2.f) / itemH)), sm);
         if (const auto* fly = currentFlyout()) {
             float rx = sx + sw + 2.f, ry = sy + 2.f + submenuHovered_ * itemH;
             int first = flyoutFirstRow(fly->size()), rows = flyoutRows(fly->size());
-            float rw = flyoutWidth(font, *fly), rh = 2.f + static_cast<float>(rows) * itemH;
+            float rw = flyoutWidth(font, *fly), rh = 4.f + static_cast<float>(rows) * itemH;
             bool popupLocal = ox != 0.f || oy != 0.f;
             if (!popupLocal) {
                 if (rx + rw > ww - 4.f) rx = sx - rw - 2.f;
@@ -441,26 +403,7 @@ void Titlebar::drawMenuPopup(FontAtlas& font, float ox, float oy) {
             lastHasRecent_ = true; lastRecentX_ = rx + ox; lastRecentY_ = ry + oy; lastRecentW_ = rw; lastRecentH_ = rh;
             if (recentHovered_ >= static_cast<int>(fly->size()) || (recentHovered_ >= 0 && (*fly)[recentHovered_].separator)) recentHovered_ = -1;
             if (recentHovered_ >= 0 && (recentHovered_ < first || recentHovered_ >= first + rows)) recentHovered_ = -1;
-            v.clear();
-            ar(rx, ry, rx + rw, ry + rh, UIC(0.17f, 0.17f, 0.20f), 0.98f);
-            ar(rx, ry, rx + rw, ry + 1, UIC(0.30f, 0.30f, 0.35f), 1.f);
-            if (recentHovered_ >= 0)
-                ar(rx + 2, ry + 2 + (recentHovered_ - first) * itemH, rx + rw - 2, ry + 2 + (recentHovered_ - first + 1) * itemH, UIC(0.25f, 0.30f, 0.45f), 1.f);
-            flushSolid(v);
-            for (int row = 0; row < rows; ++row) {
-                int i = first + row;
-                const auto& item = (*fly)[i];
-                if (item.separator) { v.clear(); ar(rx + 8, ry + 13.f + row * itemH, rx + rw - 8, ry + 14.f + row * itemH, UIC(0.3f, 0.3f, 0.33f), 1.f); flushSolid(v); continue; }
-                float b = recentHovered_ == i ? 1.f : 0.78f;
-                if (!item.action && !opensFlyout(item)) b = 0.42f;
-                font.drawText(item.label, rx + 12.f, ry + 6.f + row * itemH, b, b, b, 1.f);
-                if (!item.shortcut.empty()) font.drawText(item.shortcut, rx + rw - font.measureText(item.shortcut) - 12.f, ry + 6.f + row * itemH, 0.5f, 0.5f, 0.55f, 1.f);
-            }
-            if (rows < static_cast<int>(fly->size())) {  // scroll bar
-                float track = rh - 4.f, thumb = std::max(16.f, track * rows / static_cast<float>(fly->size()));
-                float top = ry + 2.f + (track - thumb) * first / static_cast<float>(fly->size() - rows);
-                v.clear(); ar(rx + rw - 5, top, rx + rw - 2, top + thumb, UIC(0.45f, 0.45f, 0.5f), 1.f); flushSolid(v);
-            }
+            list(rx, ry, rw, recentHovered_, first, rows, *fly);
         }
     }
 }
@@ -497,20 +440,14 @@ void Titlebar::appendSolidRects(std::vector<float>& v) {
     auto ar = [&](float x0,float y0,float x1,float y1,float cr,float cg,float cb,float ca) {
         v.insert(v.end(),{x0,y0,0,0,cr,cg,cb,ca, x0,y1,0,0,cr,cg,cb,ca, x1,y1,0,0,cr,cg,cb,ca, x0,y0,0,0,cr,cg,cb,ca, x1,y1,0,0,cr,cg,cb,ca, x1,y0,0,0,cr,cg,cb,ca});
     };
-    ar(0, 0, buttons_[1].x, height_, UiTheme::instance().titleBar.r, UiTheme::instance().titleBar.g, UiTheme::instance().titleBar.b, 1.f);
+    const auto& ui = UiTheme::instance();
+    ar(0, 0, buttons_[3].x + buttons_[3].w, height_, ui.titleBar.r, ui.titleBar.g, ui.titleBar.b, 1.f);
     for (int i = 1; i < 4; ++i) {
-        auto& btn = buttons_[i];
-        if (btn.type == TitlebarButton::CLOSE) {
-            if (btn.hovered) ar(btn.x, btn.y, btn.x+btn.w, btn.y+btn.h, 0.85f, 0.15f, 0.15f, 1.f);
-            else ar(btn.x, btn.y, btn.x+btn.w, btn.y+btn.h, UIC(0.35f, 0.15f, 0.18f), 1.f);
-        } else {
-            float br = btn.hovered ? 0.28f : 0.2f;
-            ar(btn.x, btn.y, btn.x+btn.w, btn.y+btn.h, UIC(br, br, br+0.03f), 1.f);
-        }
+        const auto& btn = buttons_[i];
+        if (btn.hovered) Shapes::rect(v, btn.x, btn.y, btn.x + btn.w, btn.y + btn.h, btn.type == TitlebarButton::CLOSE ? ThemeColor{0.77f, 0.17f, 0.14f, 1.f} : ui.button());
     }
-    auto& mb = buttons_[0];
-    float mbr = (mb.hovered || menuOpen_) ? 0.28f : 0.16f;
-    ar(mb.x, mb.y, mb.x+mb.w, mb.y+mb.h, UIC(mbr, mbr, mbr+0.03f), 1.f);
+    const auto& mb = buttons_[0];
+    if (mb.hovered || (menuOpen_ && !barMode_)) Shapes::roundRect(v, mb.x + 3.f, 4.f, mb.x + mb.w - 1.f, height_ - 4.f, 4.f, ui.button());
 }
 
 void Titlebar::drawForeground(FontAtlas& font) {
@@ -531,52 +468,52 @@ void Titlebar::drawForeground(FontAtlas& font) {
     {
         float bx = buttons_[0].x + buttons_[0].w + 2.f;
         std::vector<float> barRects;
-        auto br = [&](float x0,float y0,float x1,float y1,float cr,float cg,float cb,float ca) {
-            barRects.insert(barRects.end(),{x0,y0,0,0,cr,cg,cb,ca, x0,y1,0,0,cr,cg,cb,ca, x1,y1,0,0,cr,cg,cb,ca, x0,y0,0,0,cr,cg,cb,ca, x1,y1,0,0,cr,cg,cb,ca, x1,y0,0,0,cr,cg,cb,ca});
-        };
+        const auto& ui = UiTheme::instance();
         size_t shown = 0;
         for (size_t i = 0; i < menuItems_.size(); ++i) {
             float w = font.measureText(menuItems_[i].label) + 16.f;
             if (bx + w > buildX_ - 8.f) break;   // a narrow window keeps as many menus as fit; the logo menu has them all
             barX_[i] = bx; barW_[i] = w; bx += w; shown = i + 1;
             bool open = menuOpen_ && barMode_ && barOpen_ == static_cast<int>(i);
-            if (open) br(barX_[i], 3.f, barX_[i] + w, height_, UIC(0.17f, 0.17f, 0.20f), 1.f);
-            else if (barHovered_ == static_cast<int>(i)) br(barX_[i], 3.f, barX_[i] + w, height_ - 3.f, UIC(0.26f, 0.26f, 0.30f), 1.f);
+            if (open || barHovered_ == static_cast<int>(i)) Shapes::roundRect(barRects, bx - w + 1.f, 4.f, bx - 1.f, height_ - 4.f, 4.f, open ? ui.selected() : ui.button());
         }
         barRight_ = bx;
         // Build button: a play triangle that runs the current build system (Tools > Build).
-        if (buildHovered_) br(buildX_, 3.f, buildX_ + buildW_, height_ - 3.f, UIC(0.26f, 0.26f, 0.30f), 1.f);
-        float cx = buildX_ + buildW_ / 2.f, cy = height_ / 2.f, g = buildHovered_ ? 0.95f : 0.78f;
-        barRects.insert(barRects.end(), {cx - 4.f, cy - 6.f, 0,0, 0.35f, g, 0.45f, 1.f,  cx - 4.f, cy + 6.f, 0,0, 0.35f, g, 0.45f, 1.f,  cx + 6.f, cy, 0,0, 0.35f, g, 0.45f, 1.f});
-        flushSolid(barRects);
+        if (buildHovered_) Shapes::roundRect(barRects, buildX_ + 2.f, 4.f, buildX_ + buildW_ - 2.f, height_ - 4.f, 4.f, ui.button());
+        float cx = buildX_ + buildW_ / 2.f, cy = height_ / 2.f;
+        Shapes::triangle(barRects, {cx - 3.5f, cy - 5.f}, {cx + 5.f, cy}, {cx - 3.5f, cy + 5.f}, ui.m(0.42f, 0.76f, 0.50f), buildHovered_ ? 1.f : 0.85f);
+        GLRenderer::drawSolid(barRects);
         for (size_t i = 0; i < shown; ++i) {
             bool lit = barHovered_ == static_cast<int>(i) || (menuOpen_ && barMode_ && barOpen_ == static_cast<int>(i));
             float c = lit ? 1.f : 0.80f;
-            font.drawText(menuItems_[i].label, barX_[i] + 8.f, 8.f, c, c, c, 1.f);
+            font.drawText(menuItems_[i].label, barX_[i] + 8.f, (height_ - font.lineHeight()) * 0.5f, c, c, c, 1.f);
         }
     }
     float titleLeft = barRight_ + 12.f, titleRight = buildX_ - 8.f;
     float titleW = font.measureText(title_);
     float titleX = (titleLeft + titleRight) / 2.f - titleW / 2.f;
     if (titleX < titleLeft) titleX = titleLeft;
-    float titleY = 8.f;
-    font.drawText(title_, titleX, titleY, 0.7f, 0.7f, 0.7f, 1.f);
-    float mid = height_ / 2.f;
-    std::vector<float> iconRects;
-    auto ar = [&](float x0,float y0,float x1,float y1,float cr,float cg,float cb,float ca) {
-        iconRects.insert(iconRects.end(),{x0,y0,0,0,cr,cg,cb,ca, x0,y1,0,0,cr,cg,cb,ca, x1,y1,0,0,cr,cg,cb,ca, x0,y0,0,0,cr,cg,cb,ca, x1,y1,0,0,cr,cg,cb,ca, x1,y0,0,0,cr,cg,cb,ca});
-    };
-    ar(buttons_[1].x + 16.f, mid + 5.f, buttons_[1].x + 30.f, mid + 6.5f, UIC(0.70f, 0.70f, 0.72f), 1.f);
-    flushSolid(iconRects);
-    font.drawText("\xe2\x96\xa1", buttons_[2].x + 16.f, mid - 8.f, 0.7f, 0.7f, 0.7f, 1.f);
-    font.drawText("\xc3\x97", buttons_[3].x + 16.f, mid - 8.f, 1.f, 1.f, 1.f, 1.f);
+    font.drawTextClipped(title_, titleX, (height_ - font.lineHeight()) * 0.5f, titleLeft, titleRight, 0.62f, 0.64f, 0.67f, 1.f);
+    const float mid = std::floor(height_ / 2.f);
+    std::vector<float> icons;
+    auto glyph = [&](const TitlebarButton& btn) { return btn.hovered ? (btn.type == TitlebarButton::CLOSE ? ThemeColor{1.f, 1.f, 1.f, 1.f} : UiTheme::instance().m(0.95f, 0.95f, 0.96f)) : UiTheme::instance().m(0.72f, 0.73f, 0.75f); };
+    auto center = [](const TitlebarButton& btn) { return std::floor(btn.x + btn.w * 0.5f); };
+    Shapes::rect(icons, center(buttons_[1]) - 5.f, mid, center(buttons_[1]) + 5.f, mid + 1.f, glyph(buttons_[1]));
+    if (Application::instance().isBorderlessMaximized()) {
+        const float x = center(buttons_[2]);
+        const ThemeColor c = glyph(buttons_[2]);
+        Shapes::frame(icons, x - 5.f, mid - 3.f, x + 3.f, mid + 5.f, 1.f, c);
+        Shapes::rect(icons, x - 3.f, mid - 5.f, x + 5.f, mid - 4.f, c); Shapes::rect(icons, x + 4.f, mid - 4.f, x + 5.f, mid + 3.f, c);
+    } else Shapes::frame(icons, center(buttons_[2]) - 5.f, mid - 5.f, center(buttons_[2]) + 5.f, mid + 5.f, 1.f, glyph(buttons_[2]));
+    Shapes::cross(icons, center(buttons_[3]), mid, 4.8f, glyph(buttons_[3]), 1.f, 1.2f);
+    GLRenderer::drawSolid(icons);
     drawMenu(font);
 }
 
 void Titlebar::draw(FontAtlas& font, float, float, float, float) {
     std::vector<float> v;
     appendSolidRects(v);
-    flushSolid(v);
+    GLRenderer::drawSolid(v);
     drawForeground(font);
 }
 
@@ -589,7 +526,7 @@ bool Titlebar::handleMenuEvent(const SDL_Event& e) {
     float ddW = lastMenuW_, itemH = 24.f;
     int visibleCount = (int)menuItems_.size();
     float arrowH = 0.f;
-    float ddH = lastMenuH_ > 0.f ? lastMenuH_ : 2.f + visibleCount * itemH + arrowH * 2.f;
+    float ddH = lastMenuH_ > 0.f ? lastMenuH_ : 4.f + visibleCount * itemH + arrowH * 2.f;
     if (barMode_) { ddW = 0.f; ddH = 0.f; }
     // While a menu is open, the bar still switches menus on hover and toggles on click.
     if (e.type == SDL_MOUSEMOTION) {
