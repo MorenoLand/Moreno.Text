@@ -92,6 +92,7 @@ void Titlebar::buildMenu() {
         for (size_t i = 0; i < list.size(); ++i) if (list[i].label == label) { list.insert(list.begin() + static_cast<std::ptrdiff_t>(i) + 1, std::move(item)); return; }
     };
     auto keyed = [&](const std::string& label, const std::string& keys, std::function<void()> fn) { TitlebarMenuItem it = leaf(label, std::move(fn)); it.shortcut = keys; return it; };
+    insertAfter(submenus_[2], "Expand Selection to Word", leaf("Expand Selection to Block", [] { Application::instance().expandSelectionToBlock(); }));
     insertAfter(submenus_[2], "Expand Selection to Word", leaf("Expand Selection to Paragraph", [] { Application::instance().expandSelectionToParagraph(); }));
     insertAfter(submenus_[2], "Expand Selection to Line", leaf("Expand Selection to Line Upward", [] { Application::instance().expandSelectionToPreviousLine(); }));
     insertAfter(submenus_[5], "Previous File", keyed("Previous File in Stack", "Ctrl+Shift+Tab", [] { Application::instance().stepTabStack(-1); Application::instance().endTabStack(); }));

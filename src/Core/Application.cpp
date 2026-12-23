@@ -3425,6 +3425,7 @@ static const ExtraPaletteCommand extraPaletteCommands[] = {
     {"File: Save with Encoding","",[](Application& a){ a.openSaveEncodingPicker(); }},
     {"File: Line Endings Windows","",[](Application& a){ a.convertLineEndings(true); }},
     {"File: Line Endings Unix","",[](Application& a){ a.convertLineEndings(false); }},
+    {"Expand Selection to Block","",[](Application& a){ a.expandSelectionToBlock(); }},
     {"Expand Selection to Paragraph","",[](Application& a){ a.expandSelectionToParagraph(); }},
     {"Expand Selection to Line Upward","",[](Application& a){ a.expandSelectionToPreviousLine(); }},
     {"Clear Mark","Ctrl+K Ctrl+G",[](Application& a){ a.clearMark(); }},
@@ -5752,6 +5753,10 @@ void Application::handleEvents() {
                 if (isFolded(lineOfPos(sel.cursor))) { sel.cursor = skipFold(sel.cursor, true); if (!shift) sel.anchor = sel.cursor; }
             }
             else if (sym == SDLK_INSERT && !ctrl && !shift) { overwrite_ = !overwrite_; }
+            else if (ctrl && !shift && !(mod & KMOD_ALT) && (sym == SDLK_UP || sym == SDLK_DOWN)) {   // scrolls by a line, the caret stays
+                scrollY_ = std::clamp(scrollY_ + (sym == SDLK_UP ? -1.f : 1.f) * fontAtlas().lineHeight(), 0.f, maxScrollY());
+                continue;
+            }
             else if (sym == SDLK_UP) {
                 if (acActive_) { if (acSelected_ > 0) --acSelected_; }
                 else if (moveToLimit_ && lineOfPos(sel.cursor) == 0) { if (shift) sel.cursor = 0; else sel.anchor = sel.cursor = 0; }

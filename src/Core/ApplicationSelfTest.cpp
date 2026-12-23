@@ -172,6 +172,26 @@ int Application::runSelfTest(const std::string& resultPath) {
         newBuffer();
     }
 
+    {
+        fresh("x\nif a {\n  if b {\n    c\n\n    d\n  }\n  e\n}\ny");
+        selections_ = {SelRange(textBuffer.find("d"))};
+        expandSelectionToBlock();
+        check("expand to block takes its first and last line", textBuffer.substr(selections_[0].min(), selections_[0].max() - selections_[0].min()) == "  if b {\n    c\n\n    d\n  }");
+        expandSelectionToBlock();
+        check("expand to block again takes the next one out", selections_[0].min() == 2 && textBuffer.compare(selections_[0].max(), 2, "\ny") == 0);
+    }
+
+    {   // Ctrl+Down scrolls and leaves the caret alone
+        std::string lines;
+        for (int i = 0; i < 300; ++i) lines += "line\n";
+        fresh(lines); syncRows(); scrollY_ = 0.f;
+        SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+        SDL_Event key{}; key.type = SDL_KEYDOWN; key.key.keysym.sym = SDLK_DOWN; key.key.keysym.mod = KMOD_LCTRL;
+        SDL_PushEvent(&key); handleEvents();
+        check("ctrl+down scrolls by a line", std::abs(scrollY_ - fontAtlas().lineHeight()) < 0.5f && selections_[0].cursor == 0, std::to_string(scrollY_) + " of " + std::to_string(maxScrollY()) + " caret " + std::to_string(selections_[0].cursor) + " rows " + std::to_string(rowCount()));
+        scrollY_ = 0.f;
+    }
+
     fresh("one\ntwo\nthree", 0);
     selections_[0] = SelRange(0, 13);
     indentSelection();

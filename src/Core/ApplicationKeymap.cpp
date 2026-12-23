@@ -1,6 +1,7 @@
 ﻿// Maps Sublime's command names (as used in .sublime-keymap files) onto Moreno's commands, and loads keymaps.
 #include "Core/Application.h"
 #include "Commands/KeyBindingManager.h"
+#include "Renderer/FontAtlas.h"
 #include "Settings/SettingsManager.h"
 #include <SDL2/SDL.h>
 #include <algorithm>
@@ -117,7 +118,7 @@ void Application::registerCommandHandlers() {
     plain("paste_from_history", [this] { openPasteHistory(); });
     plain("copy_as_html", [this] { copyAsHtml(); });
     withArgs("select_lines", [=](const json& a) { if (flag(a, "forward", true)) addNextLine(); else addPreviousLine(); });
-    withArgs("scroll_lines", [=](const json& a) { float step = static_cast<float>(integer(a, "amount", 1)); scrollY_ = std::max(0.f, scrollY_ - step * 20.f); });
+    withArgs("scroll_lines", [=](const json& a) { float step = static_cast<float>(integer(a, "amount", 1)); scrollY_ = std::clamp(scrollY_ - step * fontAtlas().lineHeight(), 0.f, maxScrollY()); });
     plain("next_view", [this] { nextTab(); });
     plain("prev_view", [this] { previousTab(); });
     plain("next_view_in_stack", [this] { stepTabStack(1); });
@@ -137,6 +138,7 @@ void Application::registerCommandHandlers() {
         else if (to == "tag") expandSelectionToTag();
         else if (to == "brackets") expandSelectionToBrackets();
         else if (to == "indentation") expandSelectionToIndentation();
+        else if (to == "block") expandSelectionToBlock();
         else expandSelectionToScope();
     });
     plain("expand_selection_to_paragraph", [this] { expandSelectionToParagraph(); });

@@ -273,6 +273,7 @@ public:
     void expandSelectionToPreviousLine();
     void expandSelectionToBrackets();
     void expandSelectionToIndentation();
+    void expandSelectionToBlock();
     void expandSelectionToScope();
     void splitSelectionIntoLines();
     void singleSelection();

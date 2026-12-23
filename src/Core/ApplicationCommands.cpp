@@ -268,6 +268,34 @@ void Application::expandSelectionToBrackets() {
     }
 }
 
+// The lines indented under a line, together with that line and the one that closes them. Again takes the next block out.
+void Application::expandSelectionToBlock() {
+    const size_t none = std::string::npos, total = totalLines();
+    auto indentOf = [&](size_t line) {
+        const size_t s = lineStartForLine(line), e = lineEnd(s);
+        size_t w = 0;
+        while (s + w < e && (textBuffer[s + w] == ' ' || textBuffer[s + w] == '\t')) ++w;
+        return isBlank(textBuffer, s, e) ? none : w;
+    };
+    for (SelRange& sel : selections_) {
+        const size_t first = lineOfPos(sel.min()), last = lineOfPos(sel.max());
+        size_t level = none;
+        for (size_t line = first; line <= last; ++line) level = std::min(level, indentOf(line));
+        if (level == none || level == 0) continue;
+        size_t head = first, tail = last;
+        while (head > 0) { const size_t w = indentOf(--head); if (w != none && w < level) break; }
+        const size_t outer = indentOf(head);
+        if (outer == none || outer >= level) continue;
+        while (tail + 1 < total) { const size_t w = indentOf(tail + 1); if (w != none && w <= outer) break; ++tail; }
+        if (tail + 1 < total && indentOf(tail + 1) == outer) {
+            const size_t s = lineStartForLine(tail + 1) + outer;
+            if (textBuffer[s] == '}' || textBuffer[s] == ')' || textBuffer[s] == ']' || textBuffer.compare(s, 3, "end") == 0) ++tail;
+        }
+        while (tail > last && indentOf(tail) == none) --tail;
+        sel = SelRange(lineStartForLine(head), lineEnd(lineStartForLine(tail)));
+    }
+    ensureCursorVisible();
+}
 void Application::expandSelectionToIndentation() {
     if (selections_.empty()) return;
     auto& sel = selections_[0];
