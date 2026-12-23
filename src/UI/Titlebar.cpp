@@ -96,6 +96,10 @@ void Titlebar::buildMenu() {
     insertAfter(submenus_[2], "Expand Selection to Line", leaf("Expand Selection to Line Upward", [] { Application::instance().expandSelectionToPreviousLine(); }));
     insertAfter(submenus_[5], "Previous File", keyed("Previous File in Stack", "Ctrl+Shift+Tab", [] { Application::instance().stepTabStack(-1); Application::instance().endTabStack(); }));
     insertAfter(submenus_[5], "Previous File", keyed("Next File in Stack", "Ctrl+Tab", [] { Application::instance().stepTabStack(1); Application::instance().endTabStack(); }));
+    insertAfter(submenus_[6], "View Package File...", keyed("Show Scope Name", "Ctrl+Alt+Shift+P", [] { Application::instance().showScopeName(); }));
+    insertAfter(submenus_[7], "Settings - User", leaf("Settings - Syntax Specific", [] { Application::instance().openSyntaxSettings(); }));
+    insertAfter(submenus_[7], "Customize Color Scheme", leaf("Font...", [] { Application::instance().openFontPicker(); }));
+    insertAfter(view, "Toggle Side Bar", leaf("Reveal in Side Bar", [] { Application::instance().revealInSidebar(); }));
     insertAfter(submenus_[6], "Cancel Build", leaf("Save All on Build", [] { Application::instance().toggleSaveAllOnBuild(); }));
     insertAfter(submenus_[6], "Cancel Build", leaf("Show Build Results", [] { Application::instance().showBuildResults(); }));
     for (auto& item : edit) {
@@ -220,6 +224,7 @@ const std::vector<TitlebarMenuItem>* Titlebar::currentFlyout() const {
         TitlebarMenuItem sep; sep.separator = true;
         recentFlyout_.push_back(sep);
         recentFlyout_.push_back({"Reopen Closed File", "Ctrl+Shift+T", [] { Application::instance().reopenClosedTab(); }});
+        recentFlyout_.push_back({"Remove Deleted", "", [] { Application::instance().removeDeletedRecentFiles(); }});
         recentFlyout_.push_back({"Clear Items", "", [] { Application::instance().clearRecentFiles(); }});
         return &recentFlyout_;
     }
@@ -286,16 +291,12 @@ void Titlebar::getMenuPopupBounds(FontAtlas& font, float& x, float& y, float& w,
         minY = std::min(minY, submenuRect.y);
         maxX = std::max(maxX, submenuRect.x + submenuRect.w);
         maxY = std::max(maxY, submenuRect.y + submenuRect.h);
-        if (const auto* fly = currentFlyout()) {
-            int rw = static_cast<int>(flyoutWidth(font, *fly));
-            int rh = 2 + flyoutRows(fly->size()) * 24 + 1;
-            int rx = submenuRect.x + submenuRect.w + 2;
-            int ry = submenuRect.y + 2 + submenuHovered_ * 24;
-            if (rx + rw > 32000 - 4) rx = submenuRect.x - rw - 2;
-            minX = std::min(minX, rx);
-            minY = std::min(minY, ry);
-            maxX = std::max(maxX, rx + rw);
-            maxY = std::max(maxY, ry + rh);
+        SDL_Rect flyout{};
+        if (getMenuFlyoutRect(font, flyout)) {
+            minX = std::min(minX, flyout.x);
+            minY = std::min(minY, flyout.y);
+            maxX = std::max(maxX, flyout.x + flyout.w);
+            maxY = std::max(maxY, flyout.y + flyout.h);
         }
     }
     const float margin = isSinglePanelMenu() ? 0.f : 3.f;
@@ -312,6 +313,19 @@ bool Titlebar::getMenuFlyoutRect(FontAtlas& font, SDL_Rect& rect) const {
     if (!hasSubmenu || !fly) return false;
     rect = {submenuRect.x + submenuRect.w + 2, submenuRect.y + 2 + submenuHovered_ * 24, static_cast<int>(flyoutWidth(font, *fly)) + 1, 4 + flyoutRows(fly->size()) * 24 + 1};
     return true;
+}
+
+// Every open menu panel, measured from the corner of the popup that holds them.
+std::vector<SDL_Rect> Titlebar::menuPanelsInPopup(FontAtlas& font) const {
+    float x = 0.f, y = 0.f, w = 0.f, h = 0.f;
+    getMenuPopupBounds(font, x, y, w, h);
+    SDL_Rect mainRect{}, submenuRect{}, flyout{}; bool hasSubmenu = false;
+    getMenuPanelRects(font, 32000, 32000, mainRect, submenuRect, hasSubmenu);
+    std::vector<SDL_Rect> panels = {mainRect, submenuRect};
+    if (getMenuFlyoutRect(font, flyout)) panels.push_back(flyout);
+    panels.erase(std::remove_if(panels.begin(), panels.end(), [](const SDL_Rect& r) { return r.w <= 0 || r.h <= 0; }), panels.end());
+    for (SDL_Rect& r : panels) { r.x -= static_cast<int>(x); r.y -= static_cast<int>(y - height_); }
+    return panels;
 }
 
 void Titlebar::getMenuPanelRects(FontAtlas& font, int windowW, int windowH, SDL_Rect& mainRect, SDL_Rect& submenuRect, bool& hasSubmenu) const {

@@ -574,22 +574,6 @@ int Application::run(int argc, char** argv) {
     return 0;
 }
 
-static std::string findMonospaceFont() {
-    static const char* candidates[] = {
-#ifdef _WIN32
-        "C:/Windows/Fonts/consola.ttf","C:/Windows/Fonts/CascadiaMono.ttf","C:/Windows/Fonts/CascadiaCode.ttf","C:/Windows/Fonts/cour.ttf","C:/Windows/Fonts/lucon.ttf",
-#elif __APPLE__
-        "/System/Library/Fonts/SFNSMono.ttf","/System/Library/Fonts/Menlo.ttc",
-#else
-        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
-#endif
-        nullptr
-    };
-    for (int i = 0; candidates[i]; ++i) if (fs::exists(candidates[i])) return candidates[i];
-    return "";
-}
-
 // The face for menus, tabs, the side bar and panels: the system's own interface font.
 static std::string findInterfaceFont() {
     static const char* candidates[] = {
@@ -605,7 +589,7 @@ static std::string findInterfaceFont() {
         nullptr
     };
     for (int i = 0; candidates[i]; ++i) if (fs::exists(candidates[i])) return candidates[i];
-    return findMonospaceFont();
+    return Application::instance().editorFontPath();
 }
 
 static void getWindowSizes(SDL_Window* window, int& logicalW, int& logicalH, int& drawableW, int& drawableH) {
@@ -862,7 +846,7 @@ bool Application::init(int argc, char** argv) {
     getWindowSizes(window_, w, h, drawableW, drawableH);
     if (!GLRenderer::init(w, h, drawableW, drawableH)) return false;
     startupTick("GLRenderer::init done");
-    std::string fontPath = findMonospaceFont();
+    std::string fontPath = editorFontPath();
     uiFontAtlas().setProportional(true);
     if (fontPath.empty() || !fontAtlas().init(fontPath, fontSize_, getWindowBackingScale(window_), fontBold_) || !uiFontAtlas().init(findInterfaceFont(), 14, getWindowBackingScale(window_), false)) { fprintf(stderr, "Font init failed\n"); return false; }
     startupTick("font atlases done");
@@ -1598,11 +1582,13 @@ void Application::detectSyntax() {
     }
     if (activeTab_ < tabs_.size() && !tabs_[activeTab_].manualSyntaxName.empty()) {
         syntax_->setLanguageByName(tabs_[activeTab_].manualSyntaxName);
+        applySyntaxSettings();
         syntaxDirty_ = true; indentsDirty_ = true;
         return;
     }
     std::string syntaxKey = inferSyntaxKey(openFilePath_, openFile_, textBuffer);
     syntax_->setLanguage(syntaxKey);
+    applySyntaxSettings();
     syntaxDirty_ = true; indentsDirty_ = true;
 }
 
@@ -1795,6 +1781,7 @@ void Application::saveFile() {
     noteFileTime(openFilePath_);
     firePluginEvent("on_post_save", true);
     if (openFilePath_ == SettingsManager::instance().path()) applyLiveSettings();
+    else if (fs::path(openFilePath_).extension() == ".sublime-settings") applySyntaxSettings();
     dirty_ = false;
     markSaved();
     rememberRecentFile(openFilePath_);
@@ -1906,13 +1893,8 @@ void Application::toggleMaximize() {
 }
 
 void Application::toggleBoldText() {
-    std::string fontPath = findMonospaceFont();
-    if (fontPath.empty()) return;
     fontBold_ = !fontBold_;
-    fontAtlas().destroy();
-    if (!fontAtlas().init(fontPath, fontSize_, getWindowBackingScale(window_), fontBold_)) return;
-    maxLineWidthDirty_ = true;
-    visualLines_.clear();
+    if (!loadEditorFont(fontSize_)) return;
     auto& settings = SettingsManager::instance();
     settings.set("font_bold", fontBold_);
     settings.save();
@@ -2465,23 +2447,14 @@ void Application::shapePopupWindowForMenu() {
     if (!popupWin_) return;
     SDL_SysWMinfo wmInfo; SDL_VERSION(&wmInfo.version);
     if (!SDL_GetWindowWMInfo(popupWin_, &wmInfo)) return;
-    SDL_Rect mainRect{}, submenuRect{}; bool hasSubmenu = false;
-    titlebar_->getMenuPanelRects(uiFontAtlas(), 32000, 32000, mainRect, submenuRect, hasSubmenu);
     const bool single = titlebar_->isSinglePanelMenu();
     Platform::setRoundedCorners(wmInfo.info.win.window, single ? 4 : 0);
     if (single) { SetWindowRgn(reinterpret_cast<HWND>(wmInfo.info.win.window), nullptr, TRUE); return; }
-    auto panelRegion = [](const SDL_Rect& r) { return CreateRoundRectRgn(r.x + 3, r.y + 3, r.x + r.w + 3, r.y + r.h + 3, 10, 10); };
-    HRGN region = panelRegion(mainRect);
-    if (hasSubmenu && submenuRect.w > 0 && submenuRect.h > 0) {
-        HRGN submenu = panelRegion(submenuRect);
-        CombineRgn(region, region, submenu, RGN_OR);
-        DeleteObject(submenu);
-    }
-    SDL_Rect flyoutRect{};
-    if (titlebar_->getMenuFlyoutRect(uiFontAtlas(), flyoutRect)) {
-        HRGN flyout = panelRegion(flyoutRect);
-        CombineRgn(region, region, flyout, RGN_OR);
-        DeleteObject(flyout);
+    HRGN region = CreateRectRgn(0, 0, 0, 0);
+    for (const SDL_Rect& r : titlebar_->menuPanelsInPopup(uiFontAtlas())) {
+        HRGN panel = CreateRoundRectRgn(r.x, r.y, r.x + r.w, r.y + r.h, 10, 10);
+        CombineRgn(region, region, panel, RGN_OR);
+        DeleteObject(panel);
     }
     SetWindowRgn(reinterpret_cast<HWND>(wmInfo.info.win.window), region, TRUE);
 #endif
@@ -3446,6 +3419,8 @@ static const ExtraPaletteCommand extraPaletteCommands[] = {
     {"Spell Check: Suggestions","",[](Application& a){ a.openSpellSuggestions(); }},
     {"Spell Check: Add Word to Dictionary","",[](Application& a){ a.addWordToDictionary(); }},
     {"Spell Check: Choose Dictionary","",[](Application& a){ a.openDictionaryPicker(); }},
+    {"UI: Select Font","",[](Application& a){ a.openFontPicker(); }},
+    {"Preferences: Settings - Syntax Specific","",[](Application& a){ a.openSyntaxSettings(); }},
     {"UI: Select Color Scheme","",[](Application& a){ a.openColorSchemePicker(); }},
     {"Preferences: Settings","",[](Application& a){ a.openSettingsSplit(); }},
     {"UI: Select Theme","",[](Application& a){ a.openUiThemePicker(); }},
@@ -3482,6 +3457,8 @@ static const ExtraPaletteCommand extraPaletteCommands[] = {
     {"Macro: Record/Stop","Ctrl+Q",[](Application& a){ a.toggleMacroRecording(); }},
     {"Macro: Playback","Ctrl+Shift+Q",[](Application& a){ a.playMacro(); }},
     {"Macro: Save","",[](Application& a){ a.saveMacro(); }},
+    {"Developer: Show Scope Name","Ctrl+Alt+Shift+P",[](Application& a){ a.showScopeName(); }},
+    {"View: Reveal in Side Bar","",[](Application& a){ a.revealInSidebar(); }},
     {"Developer: New Plugin","",[](Application& a){ a.newPlugin(); }},
     {"Developer: New Snippet","",[](Application& a){ a.newSnippet(); }},
     {"Developer: New Syntax","",[](Application& a){ a.newSyntax(); }},
@@ -3802,6 +3779,9 @@ void Application::updateGotoResults() {
     } else if (q[0] == '$') {
         gotoMode_ = Snippets;
         updateSnippetResults(q.substr(1));
+    } else if (q[0] == '|') {
+        gotoMode_ = Fonts;
+        updateFontResults(q.substr(1));
     } else if (q[0] == '=') {
         gotoMode_ = ColorSchemes;
         updateColorSchemeResults(q.substr(1));
@@ -4712,6 +4692,12 @@ void Application::handleEvents() {
                         applyColorScheme(path);
                         continue;
                     }
+                    if (gotoMode_ == Fonts && goto_.selected < (int)goto_.data.size()) {
+                        std::string name = goto_.data[goto_.selected];
+                        goto_.active = false;
+                        setFontFace(name);
+                        continue;
+                    }
                     if (gotoMode_ == UiThemes && goto_.selected < (int)goto_.data.size()) {
                         std::string value = goto_.data[goto_.selected];
                         goto_.active = false;
@@ -5113,6 +5099,9 @@ void Application::handleEvents() {
                     case 4: gotoDefinition(); break;
                     case 5: toggleLineComment(); break;
                     case 6: reindent(); break;
+                    case 7: SDL_SetClipboardText(openFilePath_.c_str()); break;
+                    case 8: revealInSidebar(); break;
+                    case 9: showScopeName(); break;
                 }
             }
             continue;
@@ -5142,6 +5131,11 @@ void Application::handleEvents() {
                 editorContextItems_.push_back({"Go to Definition", 4});
                 editorContextItems_.push_back({"Toggle Comment", 5});
                 editorContextItems_.push_back({"Reindent Lines", 6});
+                if (!openFilePath_.empty()) {
+                    editorContextItems_.push_back({"", -1, true});
+                    editorContextItems_.push_back({"Copy File Path", 7});
+                    if (sidebarHolds(openFilePath_)) editorContextItems_.push_back({"Reveal in Side Bar", 8});
+                }
                 float popH = 4.f + editorContextItems_.size() * 24.f;
                 editorContextX_ = std::min(mx, (float)ww - 262.f);
                 editorContextY_ = std::min(my, (float)wh - popH - 2.f);
@@ -5343,24 +5337,7 @@ void Application::handleEvents() {
                     settings.save();
                     continue;
                 }
-                int nextFontSize = std::clamp(fontSize_ + e.wheel.y, 8, 48);
-                if (nextFontSize != fontSize_) {
-                    size_t cursorLine = lineOfPos(selections_[0].cursor);
-                    float cursorOffset = cursorLine * lineStep - scrollY_;
-                    std::string fontPath = findMonospaceFont();
-                    if (!fontPath.empty()) {
-                        fontAtlas().destroy();
-                        if (fontAtlas().init(fontPath, nextFontSize, getWindowBackingScale(window_), fontBold_)) {
-                            fontSize_ = nextFontSize;
-                            scrollY_ = std::max(0.f, cursorLine * fontAtlas().lineHeight() - cursorOffset);
-                            maxLineWidthDirty_ = true;
-                            visualLines_.clear();
-                            auto& settings = SettingsManager::instance();
-                            settings.set("font_size", fontSize_);
-                            settings.save();
-                        }
-                    }
-                }
+                changeFontSize(e.wheel.y);
                 continue;
             }
             float contentH = totalLines() * lineStep + 100;
@@ -5768,6 +5745,7 @@ void Application::handleEvents() {
             else if (ctrl && !shift && sym == SDLK_h) { findPanelIsInFiles_ = false; find_.active = true; find_.replaceActive = true; find_.query.clear(); find_.matches.clear(); findFocus_ = 0; findEditorFocus_ = false; }
             else if (ctrl && sym == SDLK_s) { if (shift) saveFileAs(); else saveFile(); }
             else if (ctrl && shift && sym == SDLK_t) reopenClosedTab();
+            else if (ctrl && shift && (e.key.keysym.mod & KMOD_ALT) && sym == SDLK_p) showScopeName();
             else if (ctrl && shift && sym == SDLK_p) commandPalette();
             else if (ctrl && sym == SDLK_p) { goto_.active = true; goto_.query.clear(); goto_.selected = 0; goto_.items.clear(); }
             else if (ctrl && sym == SDLK_o) openFileDialog();
@@ -6995,7 +6973,7 @@ void Application::render() {
         Shapes::roundRect(solidVerts_, ox + 6.f, oy + 6.f, ox + ow - 6.f, oy + headerH - 5.f, 4.f, ui.field());
         if (goto_.selected >= first && goto_.selected < first + visible) Shapes::roundRect(solidVerts_, ox + 5.f, oy + headerH + (goto_.selected - first) * rowH, ox + ow - 5.f, oy + headerH + (goto_.selected - first + 1) * rowH, 4.f, ui.selected());
         flushSolid();
-        const char* modeLabel = promptActive_ ? promptCaption_.c_str() : gotoMode_ == Symbols ? "Symbols" : gotoMode_ == Lines ? "Go to Line" : gotoMode_ == Words ? "Words" : gotoMode_ == ProjectSymbols ? "Project Symbols" : gotoMode_ == Builds ? "Build" : gotoMode_ == ColorSchemes ? "Color Scheme" : gotoMode_ == Snippets ? "Snippets" : gotoMode_ == PasteHistory ? "Paste History" : gotoMode_ == Encodings ? "Encoding" : gotoMode_ == Projects ? "Projects" : gotoMode_ == PackageFiles ? "Package Files" : gotoMode_ == SpellSuggest ? "Spelling" : gotoMode_ == Dictionaries ? "Dictionary" : "Files";
+        const char* modeLabel = promptActive_ ? promptCaption_.c_str() : gotoMode_ == Symbols ? "Symbols" : gotoMode_ == Lines ? "Go to Line" : gotoMode_ == Words ? "Words" : gotoMode_ == ProjectSymbols ? "Project Symbols" : gotoMode_ == Builds ? "Build" : gotoMode_ == ColorSchemes ? "Color Scheme" : gotoMode_ == Snippets ? "Snippets" : gotoMode_ == PasteHistory ? "Paste History" : gotoMode_ == Encodings ? "Encoding" : gotoMode_ == Projects ? "Projects" : gotoMode_ == PackageFiles ? "Package Files" : gotoMode_ == SpellSuggest ? "Spelling" : gotoMode_ == Dictionaries ? "Dictionary" : gotoMode_ == UiThemes ? "Theme" : gotoMode_ == Fonts ? "Font" : "Files";
         const float modeW = font.measureText(modeLabel) * 0.86f, smallDy = (rowH - font.lineHeight() * 0.86f) * 0.5f;
         font.drawTextScaled(modeLabel, ox + ow - modeW - 14.f, oy + 6.f + (27.f - font.lineHeight() * 0.86f) * 0.5f, 0.86f, 0.55f, 0.57f, 0.60f, 1.f);
         drawInput(fontAtlas(), goto_.query, goto_.cur, goto_.anc, ox + 14.f, oy + 6.f, 27.f, ox + ow - modeW - 24.f, true);
@@ -7268,26 +7246,18 @@ FontAtlas& Application::boldFontAtlas() {
     if (boldAtlasSize_ != fontSize_ || boldAtlasScale_ != scale) {
         atlas.destroy();
         atlas.setKeepRegularAdvance(true);
-        std::string path = findMonospaceFont();
+        const std::string& path = editorFontPath();
         if (path.empty() || !atlas.init(path, fontSize_, scale, true)) { boldAtlasSize_ = 0; return fontAtlas(); }
         boldAtlasSize_ = fontSize_; boldAtlasScale_ = scale;
     }
     return atlas;
 }
 
+float Application::backingScale() const { return getWindowBackingScale(window_); }
+
 void Application::changeFontSize(int delta) {
     int next = std::clamp(fontSize_ + delta, 8, 48);
-    if (next == fontSize_) return;
-    std::string fontPath = findMonospaceFont();
-    if (fontPath.empty()) return;
-    size_t cursorLine = selections_.empty() ? 0 : lineOfPos(selections_[0].cursor);
-    float cursorOffset = cursorLine * fontAtlas().lineHeight() - scrollY_;
-    fontAtlas().destroy();
-    if (!fontAtlas().init(fontPath, next, getWindowBackingScale(window_), fontBold_)) return;
-    fontSize_ = next;
-    scrollY_ = std::max(0.f, cursorLine * fontAtlas().lineHeight() - cursorOffset);
-    maxLineWidthDirty_ = true;
-    visualLines_.clear();
+    if (next == fontSize_ || !loadEditorFont(next)) return;
     auto& settings = SettingsManager::instance();
     settings.set("font_size", fontSize_);
     settings.save();

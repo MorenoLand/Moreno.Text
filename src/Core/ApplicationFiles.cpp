@@ -108,10 +108,12 @@ void Application::applyLiveSettings() {
     matchSelection_ = settings.get<bool>("match_selection", true);
     int wantedFont = std::clamp(settings.get<int>("font_size", fontSize_), 8, 48);
     if (wantedFont != fontSize_) changeFontSize(wantedFont - fontSize_);
+    if (settings.get<std::string>("font_face", "") != editorFontFace_) loadEditorFont(fontSize_);
     std::string scheme = settings.get<std::string>("color_scheme", "");
     if (!scheme.empty() && scheme != ThemeEngine::instance().path() && fs::exists(scheme)) applyColorScheme(scheme);
     bool spell = settings.get<bool>("spell_check", spellCheck_);
     if (spell != spellCheck_) { spellCheck_ = spell && ensureSpellDictionary(); }
+    applySyntaxSettings();
     visualLines_.clear();
     syntaxDirty_ = true;
     pluginStatusText_ = "Settings applied";

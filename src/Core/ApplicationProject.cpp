@@ -2,6 +2,7 @@
 #include "Core/Application.h"
 #include "Settings/SettingsManager.h"
 #include "Syntax/SyntaxHighlighter.h"
+#include <string_view>
 #include <nlohmann/json.hpp>
 #include <SDL2/SDL.h>
 #include <algorithm>
@@ -416,4 +417,45 @@ void Application::updateProjectResults(const std::string& pattern) {
         goto_.subtexts.push_back(path);
         goto_.data.push_back(path);
     }
+}
+
+// "<Syntax>.sublime-settings" in the user package, next to the preferences.
+std::string Application::syntaxSettingsPath() const {
+    std::string name = syntax_->languageName();
+    for (char& c : name) if (std::string_view("/\\:*?\"<>|").find(c) != std::string_view::npos) c = '-';
+    return (fs::path(SettingsManager::instance().path()).parent_path() / (name + ".sublime-settings")).string();
+}
+
+void Application::openSyntaxSettings() {
+    const std::string path = syntaxSettingsPath(), name = syntax_->languageName();
+    if (!fs::exists(path)) {
+        std::ofstream out(path, std::ios::binary);
+        out << "// These settings override the preferences for " << name << " files.\n"
+               "// tab_size, translate_tabs_to_spaces, word_wrap, wrap_width and rulers are read.\n{\n}\n";
+    }
+    openFile(path);
+}
+
+// Applies the open syntax's own settings, and puts the preferences back when moving on to a syntax without any.
+void Application::applySyntaxSettings() {
+    json own = readJsonFile(syntaxSettingsPath());
+    if (!own.is_object()) own = json::object();
+    if (own.empty() && !syntaxSettingsActive_) return;
+    syntaxSettingsActive_ = !own.empty();
+    auto& preferences = SettingsManager::instance();
+    auto value = [&](const char* key, auto fallback) {
+        using T = decltype(fallback);
+        const T base = preferences.get<T>(key, fallback);
+        if (!own.contains(key)) return base;
+        try { return own[key].template get<T>(); } catch (...) { return base; }
+    };
+    tabSize_ = std::clamp(value("tab_size", tabSize_), 1, 16);
+    useTabs_ = !value("translate_tabs_to_spaces", !useTabs_);
+    wordWrap_ = value("word_wrap", wordWrap_);
+    wrapColumn_ = std::clamp(value("wrap_width", wrapColumn_), 0, 400);
+    rulers_ = value("rulers", std::vector<int>());
+    syntax_->setTabSize(tabSize_);
+    syntax_->setUseTabs(useTabs_);
+    maxLineWidthDirty_ = true;
+    visualLines_.clear();
 }

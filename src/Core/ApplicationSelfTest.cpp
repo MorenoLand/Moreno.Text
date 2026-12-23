@@ -4,6 +4,8 @@
 #include "Syntax/SyntaxHighlighter.h"
 #include "Settings/SettingsManager.h"
 #include "Commands/KeyBindingManager.h"
+#include "UI/Titlebar.h"
+#include "Renderer/FontAtlas.h"
 #include <chrono>
 #include <cstring>
 #include <SDL2/SDL.h>
@@ -250,6 +252,39 @@ int Application::runSelfTest(const std::string& resultPath) {
         check("the status bar counts carets", caretSummary(0, 0) == "2 selection regions", caretSummary(0, 0));
     }
 
+    {
+        const auto before = recentFiles_;
+        recentFiles_ = {paths_.exeDir, "Z:/no/such/file.txt"};
+        removeDeletedRecentFiles();
+        check("deleted files leave the recent list", recentFiles_.size() == 1 && recentFiles_[0] == paths_.exeDir);
+        recentFiles_ = before; saveRecentFiles();
+        updateFontResults("");
+        check("the font list holds the current font", !fontNames_.empty() && fs::exists(editorFontPath()));
+        goto_.items.clear(); goto_.subtexts.clear(); goto_.data.clear();
+    }
+
+    {   // every menu panel has to lie inside the popup window that shows it
+        const int top = static_cast<int>(titlebar_->height());
+        int flyouts = 0; bool inside = true;
+        render();   // the bar and its rows take their places when drawn
+        for (int x : {56, 250, 473}) {
+            SDL_Event press{}; press.type = SDL_MOUSEBUTTONDOWN; press.button.button = SDL_BUTTON_LEFT; press.button.clicks = 1; press.button.x = x; press.button.y = top / 2;
+            titlebar_->handleEvent(press, window_);
+            render();
+            for (int row = 0; row < 16; ++row) {
+                SDL_Event move{}; move.type = SDL_MOUSEMOTION; move.motion.x = x + 20; move.motion.y = top + 14 + 24 * row;
+                titlebar_->handleEvent(move, window_);
+                float px = 0.f, py = 0.f, pw = 0.f, ph = 0.f;
+                titlebar_->getMenuPopupBounds(uiFontAtlas(), px, py, pw, ph);
+                const auto panels = titlebar_->menuPanelsInPopup(uiFontAtlas());
+                flyouts += panels.size() == 2;
+                for (const SDL_Rect& r : panels) inside = inside && r.x >= 0 && r.y >= 0 && r.x + r.w <= pw && r.y + r.h <= ph;
+            }
+            titlebar_->closeMenuPopup();
+        }
+        check("menu panels stay inside their popup window", inside && flyouts >= 3, std::to_string(flyouts) + " flyouts");
+    }
+
     // Replace works on what was matched, not on the length of the pattern.
     {
         auto prepare = [&](const char* text, const char* query, const char* with, bool regex) {
@@ -286,6 +321,11 @@ int Application::runSelfTest(const std::string& resultPath) {
         std::ofstream(dir / "sub" / "new.py") << "pass";
         sidebarRefreshPending_ = true; update();
         check("a change on disk keeps folders open", !sidebarTree_.children.empty() && sidebarTree_.children[0].expanded && sidebarTree_.children[0].children.size() == 1);
+        for (auto& child : sidebarTree_.children) child.expanded = false;
+        openFile((dir / "sub" / "new.py").string());
+        check("a file inside the open folder is recognized", sidebarHolds(openFilePath_) && !sidebarHolds(dir.string()));
+        revealInSidebar();
+        check("revealing a file opens the folders above it", sidebarTree_.children[0].expanded);
         find_.query = "alpha"; find_.regex = false; find_.wholeWord = false; find_.caseSensitive = false;
         findPanelIsInFiles_ = true;
         runFindInFiles();
@@ -491,7 +531,9 @@ int Application::runSelfTest(const std::string& resultPath) {
             std::string store = (dir / "u.undo").string();
             writeUndoStore(t, store);
             TabBuffer r; r.text = t.text;
-            check("undo history survives being written and read back", !t.undoStack.empty() && readUndoStore(r, store) && r.undoStack.size() == t.undoStack.size() && r.redoStack.size() == t.redoStack.size() && *r.undoStack.back().text == *t.undoStack.back().text && r.savedHash == t.savedHash);
+            const bool written = fs::exists(store), read = readUndoStore(r, store);
+            check("undo history survives being written and read back", !t.undoStack.empty() && read && r.undoStack.size() == t.undoStack.size() && r.redoStack.size() == t.redoStack.size() && *r.undoStack.back().text == *t.undoStack.back().text && r.savedHash == t.savedHash,
+                  std::string(written ? "written" : "not written") + (read ? ", read" : ", not read") + ", undo " + std::to_string(t.undoStack.size()) + "/" + std::to_string(r.undoStack.size()) + ", redo " + std::to_string(t.redoStack.size()) + "/" + std::to_string(r.redoStack.size()) + (fs::exists(store + ".tmp") ? ", temp left" : ""));
             r.text += "!";
             check("history for text that has changed is ignored", !readUndoStore(r, store));
         }
@@ -516,6 +558,12 @@ int Application::runSelfTest(const std::string& resultPath) {
         check("settings files with comments and trailing commas parse", st.get<int>("tab_size", 0) == 7);
         applyLiveSettings();
         check("live settings apply tab size and rulers", tabSize_ == 7 && rulers_.size() == 2 && rulers_[1] == 90);
+        { std::ofstream f(syntaxSettingsPath(), std::ios::binary); f << "{ \"tab_size\": 3, \"rulers\": [44] }"; }
+        applySyntaxSettings();
+        check("a syntax's own settings override the preferences", tabSize_ == 3 && rulers_.size() == 1 && rulers_[0] == 44);
+        fs::remove(syntaxSettingsPath(), ec);
+        applySyntaxSettings();
+        check("the preferences return without syntax settings", tabSize_ == 7 && rulers_.size() == 2);
         tabSize_ = oldTab; rulers_ = oldRulers;
         st.load(oldPath);
         fs::remove_all(dir, ec);

@@ -206,6 +206,7 @@ public:
     void tabSelectionAction(int action, int arg = 0);  // 0 unselect others, 1 unselect to left, 2 right, 3 unselect current, 4 select to left, 5 right, 6 focus left, 7 right, 8 focus nth
     bool tabIsSelected(size_t index) const { return selectedTabs_.count(index) > 0; }
     void clearRecentFiles();
+    void removeDeletedRecentFiles();
     void cancelFindInFiles();
     bool detachTabToNewWindow(size_t index);
     void openFileDialog();
@@ -299,6 +300,14 @@ public:
     void addNextLine();
     void changeFontSize(int delta);
     FontAtlas& boldFontAtlas();
+    const std::string& editorFontPath();
+    bool loadEditorFont(int size);
+    float backingScale() const;
+    void openFontPicker();
+    void updateFontResults(const std::string& pattern);
+    void setFontFace(const std::string& name);
+    std::string editorFontFace_, editorFontPath_;   // the setting last resolved and the file it led to
+    std::vector<std::string> fontNames_;
     int boldAtlasSize_ = 0;
     float boldAtlasScale_ = 0.f;
     void resetFontSize();
@@ -354,10 +363,15 @@ public:
     void insertNewline();
     void loadKeymaps();
     std::string scopeAt(size_t pos) const;
+    void showScopeName();
     static bool scopeSelectorMatches(const std::string& selector, const std::string& scope);
     bool evaluateKeyContext(const std::string& key, const std::string& op, const nlohmann::json& operand, bool matchAll);
     void registerCommandHandlers();
     void applyLiveSettings();
+    std::string syntaxSettingsPath() const;
+    void openSyntaxSettings();
+    void applySyntaxSettings();
+    bool syntaxSettingsActive_ = false;
     bool matchBracketsEnabled() const { return matchBrackets_; }
     void applySaveTransforms();
     void noteFileTime(const std::string& path);
@@ -373,6 +387,8 @@ public:
     bool renamePath(const std::string& oldPath, const std::string& newName);
     bool deletePath(const std::string& path);
     void refreshSidebarTree();
+    bool sidebarHolds(const std::string& path);
+    void revealInSidebar();
     void toggleSpellCheck();
     void nextMisspelling();
     void previousMisspelling();
@@ -788,7 +804,7 @@ private:
     FindState find_;
     int findFocus_ = 0;
     GotoState goto_;
-    enum GotoMode { Files, Symbols, Lines, Words, ProjectSymbols, Builds, ColorSchemes, Snippets, PasteHistory, Encodings, Projects, PackageFiles, SpellSuggest, Dictionaries, UiThemes } gotoMode_ = Files;
+    enum GotoMode { Files, Symbols, Lines, Words, ProjectSymbols, Builds, ColorSchemes, Snippets, PasteHistory, Encodings, Projects, PackageFiles, SpellSuggest, Dictionaries, UiThemes, Fonts } gotoMode_ = Files;
     void updateGotoResults();
     CommandPaletteState commandPalette_;
     std::string pluginStatusText_;

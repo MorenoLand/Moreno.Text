@@ -1,9 +1,13 @@
 // Sidebar context menu actions and the small text prompt they use.
 #include "Core/Application.h"
+#include "Core/GitStatus.h"
+#include "UI/StatusBar.h"
+#include "UI/Titlebar.h"
 #include <SDL2/SDL.h>
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <nlohmann/json.hpp>
 
 #ifdef _WIN32
@@ -167,4 +171,38 @@ void Application::sidebarContextAction(int action, const SidebarNode& node) {
         }
         default: break;
     }
+}
+
+namespace {
+
+std::string pathKey(const std::string& path) { return GitStatus::normalize(fs::absolute(path).lexically_normal().string()); }
+
+bool isInside(const std::string& path, const std::string& folder) { return path.size() > folder.size() && path[folder.size()] == '/' && path.compare(0, folder.size(), folder) == 0; }
+
+}  // namespace
+
+bool Application::sidebarHolds(const std::string& path) {
+    const std::string key = pathKey(path);
+    for (const std::string& root : projectRoots()) if (isInside(key, pathKey(root))) return true;
+    return false;
+}
+
+// Opens the folders above the current file and scrolls the side bar to it.
+void Application::revealInSidebar() {
+    if (openFilePath_.empty()) return;
+    const std::string key = pathKey(openFilePath_);
+    size_t row = 0, found = std::string::npos;
+    std::function<void(SidebarNode&)> walk = [&](SidebarNode& node) {
+        ++row;
+        if (pathKey(node.path) == key) found = row;
+        if (!node.folder) return;
+        if (isInside(key, pathKey(node.path))) { node.expanded = true; if (node.children.empty()) buildSidebarNode(node); }
+        if (node.expanded) for (auto& child : node.children) walk(child);
+    };
+    for (SidebarNode* root : sidebarRoots()) if (!root->path.empty()) walk(*root);
+    if (found == std::string::npos) { pluginStatusText_ = openFile_ + " is not in an open folder"; pluginStatusUntil_ = SDL_GetTicks() + 3000; return; }
+    sidebarVisible_ = true;
+    int h = 0; SDL_GetWindowSize(window_, nullptr, &h);
+    const float rowH = 22.f, top = titlebar_->height() + tabBarH_ + 26.f, viewH = (float)h - top - statusbar_->height(), y = (found - 1) * rowH;
+    if (y < sidebarScrollY_ || y + rowH * 2.f > sidebarScrollY_ + viewH) sidebarScrollY_ = std::max(0.f, y - viewH * 0.4f);
 }

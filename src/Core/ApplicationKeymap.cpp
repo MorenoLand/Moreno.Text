@@ -242,6 +242,10 @@ void Application::registerCommandHandlers() {
     plain("sort_selection", [this] { permuteSelections(0); });
     plain("select_color_scheme", [this] { openColorSchemePicker(); });
     plain("select_theme", [this] { openUiThemePicker(); });
+    plain("choose_font", [this] { openFontPicker(); });
+    plain("show_scope_name", [this] { showScopeName(); });
+    plain("reveal_in_side_bar", [this] { revealInSidebar(); });
+    plain("edit_syntax_settings", [this] { openSyntaxSettings(); });
     plain("customize_color_scheme", [this] { customizeColorScheme(); });
     plain("new_plugin", [this] { newPlugin(); });
     plain("new_snippet", [this] { newSnippet(); });

@@ -65,15 +65,23 @@ int Application::runSnapshots(const std::string& folder) {
     shoot("menu");
     titlebar_->handleEvent(motion(90, static_cast<int>(titlebar_->height()) + 100), window_);
     shoot("menu_hover");
-    {   // the native popup window draws the same menu shifted to its own origin
+    auto shootMenuWindow = [&](const char* name) {   // the native popup window: the menu at its own origin, cut to its panels
         float x = 0.f, y = 0.f, pw = 0.f, ph = 0.f;
         titlebar_->getMenuPopupBounds(uiFontAtlas(), x, y, pw, ph);
+        int w = 0, h = 0; SDL_GetWindowSize(window_, &w, &h);
         GLRenderer::beginFrame();
-        glClearColor(30.f / 255.f, 30.f / 255.f, 30.f / 255.f, 1.f); glClear(GL_COLOR_BUFFER_BIT);
-        titlebar_->drawMenuPopup(uiFontAtlas(), x, y);
-        save("menu_window");
+        glClearColor(0.f, 0.f, 0.f, 1.f); glClear(GL_COLOR_BUFFER_BIT);
+        glEnable(GL_SCISSOR_TEST);
+        for (const SDL_Rect& r : titlebar_->menuPanelsInPopup(uiFontAtlas())) { glScissor(r.x, h - r.y - r.h, r.w, r.h); titlebar_->drawMenuPopup(uiFontAtlas(), x, y); }
+        glDisable(GL_SCISSOR_TEST);
+        save(name);
         GLRenderer::endFrame();
-    }
+    };
+    shootMenuWindow("menu_window");
+    titlebar_->closeMenuPopup();
+    titlebar_->handleEvent(press(473, titleMid), window_); render();
+    for (int row = 0; row < 24 && titlebar_->menuPanelsInPopup(uiFontAtlas()).size() < 2; ++row) titlebar_->handleEvent(motion(490, static_cast<int>(titlebar_->height()) + 14 + 24 * row), window_);
+    shootMenuWindow("menu_flyout");
     titlebar_->closeMenuPopup();
     titlebar_->handleEvent(press(250, titleMid), window_); titlebar_->handleEvent(motion(262, static_cast<int>(titlebar_->height()) + 14 + 24 * 8), window_); shoot("menu_checks");
     titlebar_->closeMenuPopup();
@@ -96,6 +104,8 @@ int Application::runSnapshots(const std::string& folder) {
     motion(60, 170); shoot("sidebar_open"); motion(0, 0);
     sidebarContextItems_ = sidebarMenuItems(true, false); sidebarContextX_ = 60.f; sidebarContextY_ = 130.f; sidebarContextHover_ = 1; sidebarContextOpen_ = true; shoot("sidebar_menu"); sidebarContextOpen_ = false;
     commandGotoAnything(); goto_.query = "gu"; goto_.cur = goto_.anc = 2; updateGotoResults(); shoot("goto_file"); goto_.active = false;
+    openFontPicker(); updateGotoResults(); shoot("fonts"); goto_.active = false;
+    revealInSidebar(); shoot("reveal");
     setLayoutColumns(2); shoot("split"); setLayoutColumns(1);
     minimapVisible_ = false; shoot("no_minimap"); minimapVisible_ = true;
     glBindFramebuffer(GL_FRAMEBUFFER, 0);

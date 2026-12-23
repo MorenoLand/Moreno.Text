@@ -1,5 +1,6 @@
 // Actions the nested menus call directly: syntax by name, indentation settings.
 #include "Core/Application.h"
+#include <filesystem>
 #include <cstdlib>
 #include <cstring>
 #include "Settings/SettingsManager.h"
@@ -19,6 +20,7 @@ void Application::setSyntaxByName(const std::string& name) {
     } else {
         syntax_->setLanguageByName(name);
         if (activeTab_ < tabs_.size()) tabs_[activeTab_].manualSyntaxName = name;
+        applySyntaxSettings();
     }
     syntaxDirty_ = true; indentsDirty_ = true;
     syntax_->parse(textBuffer);
@@ -48,6 +50,12 @@ std::vector<std::string> Application::encodingNames() {
 
 void Application::clearRecentFiles() {
     recentFiles_.clear();
+    saveRecentFiles();
+}
+
+void Application::removeDeletedRecentFiles() {
+    std::error_code ec;
+    recentFiles_.erase(std::remove_if(recentFiles_.begin(), recentFiles_.end(), [&](const std::string& path) { return !std::filesystem::exists(path, ec); }), recentFiles_.end());
     saveRecentFiles();
 }
 
