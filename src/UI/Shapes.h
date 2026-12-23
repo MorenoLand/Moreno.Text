@@ -1,7 +1,7 @@
 #pragma once
 // Antialiased shapes for the window chrome. Every shape is plain triangles in the solid-color vertex layout
 // (x, y, u, v, r, g, b, a) with a half-pixel feather on its outline, so it can go in any existing solid batch.
-#include "Theme/ThemeEngine.h"
+#include "Theme/UiTheme.h"
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -79,7 +79,7 @@ inline void shadow(std::vector<float>& v, float x0, float y0, float x1, float y1
 
 // The surface of every menu, popup, overlay and dialog.
 inline void panel(std::vector<float>& v, float x0, float y0, float x1, float y1, float radius, const ThemeColor& bg, const ThemeColor& edge, bool shadowed = true) {
-    if (shadowed) shadow(v, x0, y0, x1, y1, radius);
+    if (shadowed) shadow(v, x0, y0, x1, y1, radius, 14.f, UiTheme::instance().isLight() ? 0.16f : 0.34f);
     roundRect(v, x0, y0, x1, y1, radius, edge);
     roundRect(v, x0 + 1.f, y0 + 1.f, x1 - 1.f, y1 - 1.f, std::max(0.f, radius - 1.f), bg);
 }

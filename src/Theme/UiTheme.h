@@ -45,18 +45,20 @@ public:
         return {hue(h + 1.f / 3.f), hue(h), hue(h - 1.f / 3.f), 1.f};
     }
 
+    ThemeColor pick(ThemeColor dark, ThemeColor light) const { return isLight() ? light : dark; }
+
     // One neutral blue-gray ramp for everything drawn on top of the window.
-    ThemeColor surface() const { return m(0.180f, 0.197f, 0.220f); }     // menus, popups, overlays, dialogs
-    ThemeColor edge() const { return m(0.265f, 0.285f, 0.315f); }        // outlines and separators
-    ThemeColor selected() const { return m(0.275f, 0.315f, 0.375f); }    // the highlighted row
-    ThemeColor field() const { return m(0.130f, 0.142f, 0.160f); }       // text inputs
-    ThemeColor button() const { return m(0.245f, 0.268f, 0.300f); }
-    ThemeColor buttonHot() const { return m(0.300f, 0.330f, 0.375f); }
+    ThemeColor surface() const { return pick({0.180f, 0.197f, 0.220f, 1.f}, {0.965f, 0.968f, 0.974f, 1.f}); }     // menus, popups, overlays, dialogs
+    ThemeColor edge() const { return pick({0.265f, 0.285f, 0.315f, 1.f}, {0.780f, 0.790f, 0.808f, 1.f}); }        // outlines and separators
+    ThemeColor selected() const { return pick({0.275f, 0.315f, 0.375f, 1.f}, {0.800f, 0.860f, 0.945f, 1.f}); }    // the highlighted row
+    ThemeColor field() const { return pick({0.130f, 0.142f, 0.160f, 1.f}, {1.f, 1.f, 1.f, 1.f}); }       // text inputs
+    ThemeColor button() const { return pick({0.245f, 0.268f, 0.300f, 1.f}, {0.885f, 0.893f, 0.906f, 1.f}); }
+    ThemeColor buttonHot() const { return pick({0.300f, 0.330f, 0.375f, 1.f}, {0.820f, 0.834f, 0.858f, 1.f}); }
     ThemeColor label() const { return m(0.85f, 0.86f, 0.88f); }
     ThemeColor dim() const { return m(0.55f, 0.57f, 0.60f); }
-    ThemeColor scrollThumb() const { return m(0.36f, 0.385f, 0.42f); }
-    ThemeColor accent() const { return m(0.40f, 0.62f, 0.92f); }
-    static ThemeColor inputSelection() { return {0.22f, 0.36f, 0.65f, 1.f}; }
+    ThemeColor scrollThumb() const { return pick({0.36f, 0.385f, 0.42f, 1.f}, {0.700f, 0.712f, 0.732f, 1.f}); }
+    ThemeColor accent() const { return pick({0.40f, 0.62f, 0.92f, 1.f}, {0.180f, 0.430f, 0.780f, 1.f}); }
+    ThemeColor inputSelection() const { return pick({0.22f, 0.36f, 0.65f, 1.f}, {0.68f, 0.80f, 0.97f, 1.f}); }
 
     // True while chrome is being drawn; text colors that are plain grays are then inverted on a light chrome.
     static bool& chromeText() { static bool flag = false; return flag; }

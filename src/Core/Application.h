@@ -390,6 +390,7 @@ public:
     struct OpenPopup;
     bool describeOpenPopup(OpenPopup& popup, float caretX, float caretY);
     float statusPopupWidth();
+    std::string caretSummary(size_t line, size_t column) const;
     float acListWidth();
     static constexpr float kFindRowH = 32.f;
     float findBarHeight() const { return find_.active ? (find_.replaceActive ? kFindRowH * 2.f : kFindRowH) : 0.f; }
@@ -876,7 +877,7 @@ private:
     std::set<int> closedPluginViewIds_;
     std::string pendingPluginCommand_;
     uint32_t pendingPluginCommandTicks_ = 0;
-    void pollPluginBridge();
+    bool pollPluginBridge();   // false when no request was waiting
     std::string pluginEventKey(size_t tabIndex) const;
     void firePluginEvent(const char* event, const std::string& key, bool withContent);
     void firePluginEvent(const char* event, bool withContent = false);
@@ -890,6 +891,7 @@ private:
     bool forwardToRunningInstance(int argc, char** argv);   // true when another window took the files and this process should exit
     void pollOpenRequests();
     bool showWindowPending_ = true;
+    uint32_t activeAt_ = 0;   // when something last happened; the loop slows down once this is a second old
     unsigned long warmOwnerPid_ = 0;
     uint32_t warmLastPoll_ = 0, warmLastOwnerCheck_ = 0, warmNextSpareCheck_ = 0;
     void ensureWarmSpare();

@@ -243,6 +243,13 @@ int Application::runSelfTest(const std::string& resultPath) {
         endTabStack(); stepTabStack(1); check("releasing the key settles the order", activeTab_ == 1); endTabStack();
     }
 
+    {
+        textBuffer = "ab\nc\xc3\xa9"; invalidateLineIndex(); selections_.clear(); selections_.emplace_back(0, 6);
+        check("the status bar counts lines and characters", caretSummary(0, 0) == "2 lines, 5 characters selected", caretSummary(0, 0));
+        selections_.clear(); selections_.emplace_back(0); selections_.emplace_back(3);
+        check("the status bar counts carets", caretSummary(0, 0) == "2 selection regions", caretSummary(0, 0));
+    }
+
     // Replace works on what was matched, not on the length of the pattern.
     {
         auto prepare = [&](const char* text, const char* query, const char* with, bool regex) {
@@ -273,6 +280,12 @@ int Application::runSelfTest(const std::string& resultPath) {
         fs::create_directories(dir, ec);
         std::ofstream(dir / "a.py") << "def alpha():\n    pass\nclass Beta:\n    pass\n";
         loadFolder(dir.string());
+        fs::create_directories(dir / "sub", ec);
+        refreshSidebarTree();
+        for (auto& child : sidebarTree_.children) if (child.folder) { child.expanded = true; buildSidebarNode(child); }
+        std::ofstream(dir / "sub" / "new.py") << "pass";
+        sidebarRefreshPending_ = true; update();
+        check("a change on disk keeps folders open", !sidebarTree_.children.empty() && sidebarTree_.children[0].expanded && sidebarTree_.children[0].children.size() == 1);
         find_.query = "alpha"; find_.regex = false; find_.wholeWord = false; find_.caseSensitive = false;
         findPanelIsInFiles_ = true;
         runFindInFiles();

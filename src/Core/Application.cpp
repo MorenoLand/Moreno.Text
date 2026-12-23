@@ -565,6 +565,10 @@ int Application::run(int argc, char** argv) {
             startupTick("plugin host start (background)");
             startPluginsAsync();
         }
+        // Nothing going on: tick slowly until the next input, which ends the wait at once.
+        SDL_PumpEvents();
+        if (SDL_HasEvents(SDL_FIRSTEVENT, SDL_LASTEVENT) || selecting_ || autoScrollActive_) activeAt_ = SDL_GetTicks();
+        else if (SDL_GetTicks() - activeAt_ > 1000) SDL_WaitEventTimeout(nullptr, SDL_GetWindowFlags(window_) & SDL_WINDOW_INPUT_FOCUS ? 33 : 100);
     }
     shutdown();
     return 0;
@@ -3541,7 +3545,7 @@ static void drawInput(FontAtlas& font, const std::string& text, size_t cur, size
     cur = std::min(cur, text.size()); anc = std::min(anc, text.size());
     std::vector<float> v;
     auto at = [&](size_t pos) { return std::min(right, x + font.measureText(std::string_view(text).substr(0, pos))); };
-    if (cur != anc) Shapes::roundRect(v, at(std::min(cur, anc)), y + 3.f, at(std::max(cur, anc)), y + h - 3.f, 2.f, UiTheme::inputSelection());
+    if (cur != anc) Shapes::roundRect(v, at(std::min(cur, anc)), y + 3.f, at(std::max(cur, anc)), y + h - 3.f, 2.f, UiTheme::instance().inputSelection());
     GLRenderer::drawSolid(v);
     font.drawTextClipped(text, x, y + (h - font.lineHeight()) * 0.5f, x, right, 0.92f, 0.93f, 0.95f, 1.f);
     if (focused) Shapes::rect(v, std::floor(at(cur)), y + 4.f, std::floor(at(cur)) + 1.f, y + h - 4.f, UiTheme::instance().label());
@@ -3570,6 +3574,24 @@ static void drawMatched(FontAtlas& font, const std::string& label, const std::st
         x += font.measureText(part);
         i = j;
     }
+}
+
+// The caret's place, or what is selected.
+std::string Application::caretSummary(size_t line, size_t column) const {
+    size_t chars = 0, breaks = 0, regions = 0;
+    for (const auto& s : selections_) {
+        if (!s.hasSelection()) continue;
+        ++regions;
+        for (size_t i = s.min(), end = std::min(s.max(), textBuffer.size()); i < end; ++i) {
+            const unsigned char c = static_cast<unsigned char>(textBuffer[i]);
+            chars += (c & 0xC0) != 0x80;
+            breaks += c == '\n';
+        }
+    }
+    auto plural = [](size_t n, const char* noun) { return std::to_string(n) + " " + noun + (n == 1 ? "" : "s"); };
+    if (selections_.size() > 1) return plural(selections_.size(), "selection region") + (chars ? ", " + plural(chars, "character") : std::string());
+    if (regions) return (breaks ? plural(breaks + 1, "line") + ", " : std::string()) + plural(chars, "character") + " selected";
+    return "Line " + std::to_string(line + 1) + ", Column " + std::to_string(column + 1);
 }
 
 static const char* const kIndentItems[] = {"Indent Using Spaces","Indent Using Tabs","Tab Width: 2","Tab Width: 4","Tab Width: 8","Convert Indentation to Spaces","Convert Indentation to Tabs","Detect Indentation"};
@@ -5938,11 +5960,11 @@ void Application::toggleConsole() {
     if (consoleOpen_) pollConsoleLog();
 }
 
-void Application::pollPluginBridge() {
-    if (pluginQuickPanel_.active || pluginInputPanel_.active) return;
+bool Application::pollPluginBridge() {
+    if (pluginQuickPanel_.active || pluginInputPanel_.active) return false;
     try {
         fs::path bridge = fs::path(paths_.localDir) / "PluginBridge";
-        if (!fs::exists(bridge)) return;
+        if (!fs::exists(bridge)) return false;
         fs::path chosen;
         fs::file_time_type chosenTime{};
         for (auto& entry : fs::directory_iterator(bridge)) {
@@ -5952,9 +5974,9 @@ void Application::pollPluginBridge() {
             auto t = fs::last_write_time(entry.path());
             if (chosen.empty() || t < chosenTime) { chosen = entry.path(); chosenTime = t; }
         }
-        if (chosen.empty()) return;
+        if (chosen.empty()) return false;
         std::ifstream f(chosen, std::ios::binary);
-        if (!f) return;
+        if (!f) return false;
         nlohmann::json j; f >> j;
         std::string type = j.value("type", "");
         // One-shot requests are deleted once handled so a chatty plugin does not fill the bridge folder.
@@ -5968,48 +5990,48 @@ void Application::pollPluginBridge() {
             pluginStatusText_ = j.value("text", "");
             pluginStatusUntil_ = SDL_GetTicks() + 5000;
             handledPluginRequests_.insert(chosen.string());
-            return;
+            return true;
         }
         if (type == "open_file" || type == "view_goto") {   // a plugin opens a real file and/or moves the caret (go to definition)
             handledPluginRequests_.insert(chosen.string());
             applyPluginGoto(j, type == "open_file");
-            return;
+            return true;
         }
         if (type == "dialog" || type == "file_dialog" || type == "clipboard_get" || type == "clipboard_set") {
             handledPluginRequests_.insert(chosen.string());
             handlePluginRpc(type, j);
-            return;
+            return true;
         }
         if (type == "completions") {
             handledPluginRequests_.insert(chosen.string());
             applyPluginCompletions(j);
-            return;
+            return true;
         }
         if (type == "view_phantoms") {
             handledPluginRequests_.insert(chosen.string());
             applyPluginPhantoms(j);
-            return;
+            return true;
         }
         if (type == "view_popup") {
             handledPluginRequests_.insert(chosen.string());
             applyPluginPopup(j);
-            return;
+            return true;
         }
         if (type == "view_regions") {
             handledPluginRequests_.insert(chosen.string());
             applyPluginRegions(j);
-            return;
+            return true;
         }
         if (type == "view_edit") {
             handledPluginRequests_.insert(chosen.string());
             applyPluginViewEdit(j);
-            return;
+            return true;
         }
         if (type == "view_update") {
             int id = j.value("id", 0);
             if (closedPluginViewIds_.count(id)) {
                 handledPluginRequests_.insert(chosen.string());
-                return;
+                return true;
             }
             std::string marker = "plugin://view/" + std::to_string(id);
             std::string name = j.value("name", "RC Chat");
@@ -6025,7 +6047,7 @@ void Application::pollPluginBridge() {
             }
             if (rcChatView && (name.empty() || name == "untitled") && content == "> ") {
                 handledPluginRequests_.insert(chosen.string());
-                return;
+                return true;
             }
             size_t tabIndex = tabs_.size();
             for (size_t i = 0; i < tabs_.size(); ++i) {
@@ -6075,7 +6097,7 @@ void Application::pollPluginBridge() {
             }
             consoleBuffer_ += "[plugin-view] " + displayName + "\n";
             handledPluginRequests_.insert(chosen.string());
-            return;
+            return true;
         }
         if (type == "input_panel") {
             pendingPluginCommand_.clear();
@@ -6092,9 +6114,9 @@ void Application::pollPluginBridge() {
                 hidePopupWindow();
             }
             handledPluginRequests_.insert(chosen.string());
-            return;
+            return true;
         }
-        if (type != "quick_panel") { handledPluginRequests_.insert(chosen.string()); return; }
+        if (type != "quick_panel") { handledPluginRequests_.insert(chosen.string()); return true; }
         pendingPluginCommand_.clear();
         pendingPluginCommandTicks_ = 0;
         pluginQuickPanel_.items.clear();
@@ -6129,7 +6151,9 @@ void Application::pollPluginBridge() {
             hidePopupWindow();
         }
         handledPluginRequests_.insert(chosen.string());
+        return true;
     } catch (...) {}
+    return false;
 }
 
 void Application::finishPluginQuickPanel(int index) {
@@ -6268,7 +6292,7 @@ void Application::update() {
     pollExternalChanges();
     trackSelectionHistory();
     pollConsoleLog();
-    for (int i = 0; i < 24; ++i) pollPluginBridge();   // a burst of plugin requests is drained within the frame
+    for (int i = 0; i < 24 && pollPluginBridge(); ++i) activeAt_ = SDL_GetTicks();   // a burst of plugin requests is drained within the frame
     pollCompletionDoc();
     pollPluginEvents();
     if (autoScrollActive_) {
@@ -6289,8 +6313,7 @@ void Application::update() {
     if (binaryView_ && binaryLoadedBytes_ < binaryFileSize_ && scrollY_ + binaryLineStep * 48.f >= totalLines() * binaryLineStep) loadMoreBinaryText();
     if (tabDropPreview_ && SDL_GetTicks() - tabDropPreviewTick_ > 1500) { tabDropPreview_ = false; tabDropPreviewLabel_.clear(); }
     if (sidebarRefreshPending_.exchange(false) && !sidebarRoot_.empty()) {
-        sidebarTree_.children.clear();
-        buildSidebarNode(sidebarTree_);
+        refreshSidebarTree();   // keeps the folders that are open
         refreshGitStatus();
     } else if (sidebarVisible_ && !sidebarRoot_.empty() && SDL_GetTicks() - gitStatusAt_ > 20000) refreshGitStatus();
     if (syntaxDirty_) {
@@ -6878,12 +6901,12 @@ void Application::render() {
         glDisable(GL_SCISSOR_TEST);
     }
     { std::lock_guard<std::mutex> lock(gitBranchMutex_); branch = gitBranch_; }
-    statusbar_->appendSolidRects(uiFontAtlas(), solidVerts_, fww, fwh, currentLine, currentCol, branch);
+    const std::string position = caretSummary(currentLine, currentCol);
+    statusbar_->appendSolidRects(uiFontAtlas(), solidVerts_, fww, fwh, position, branch);
     flushSolid();
-    statusbar_->drawText(uiFontAtlas(), fww, fwh, currentLine, currentCol, syntax_->languageName(), useTabs_, tabSize_, branch);
+    statusbar_->drawText(uiFontAtlas(), fww, fwh, syntax_->languageName(), useTabs_, tabSize_, branch, position);
     if (!pluginStatusText_.empty() && SDL_GetTicks() < pluginStatusUntil_) {
-        char position[64], indent[64];
-        snprintf(position, sizeof(position), "Line %zu, Col %zu", currentLine + 1, currentCol + 1);
+        char indent[64];
         snprintf(indent, sizeof(indent), useTabs_ ? "Tab Size: %d" : "Spaces: %d", tabSize_);
         float statusX = 12.f + uiFontAtlas().measureText(position) + 22.f;
         if (!branch.empty()) statusX += 16.f + uiFontAtlas().measureText(branch) + 24.f;

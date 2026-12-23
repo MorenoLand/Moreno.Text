@@ -1,5 +1,6 @@
 // Goto Anything: fuzzy file matching over the open tabs and the project folder, with file:line suffixes.
 #include "Core/Application.h"
+#include "Core/GitStatus.h"
 #include <SDL2/SDL.h>
 #include <algorithm>
 #include <cctype>
@@ -95,6 +96,11 @@ void Application::updateFileResults(const std::string& rawQuery) {
         gotoPendingLine_ = static_cast<size_t>(std::strtoull(query.c_str() + colon + 1, nullptr, 10));
         query = query.substr(0, colon);
     }
+    const std::string root = sidebarRoot_.empty() ? std::string() : GitStatus::normalize(sidebarRoot_) + "/";
+    auto displayPath = [&](const std::string& path) {   // relative to the open folder when the file is inside it
+        const std::string full = GitStatus::normalize(path);
+        return !root.empty() && full.rfind(root, 0) == 0 ? fs::path(path).generic_string().substr(root.size()) : path;
+    };
     struct Hit { int score; std::string label, sub, data; };
     std::vector<Hit> hits;
     std::unordered_set<std::string> openPaths;
@@ -102,15 +108,15 @@ void Application::updateFileResults(const std::string& rawQuery) {
         const std::string& name = tabs_[i].fileName;
         int score = fuzzyScore(query, name);
         if (score < 0) continue;
-        if (!tabs_[i].filePath.empty()) openPaths.insert(tabs_[i].filePath);
-        hits.push_back({score + 20, name, tabs_[i].filePath.empty() ? std::string("open tab") : fs::path(tabs_[i].filePath).parent_path().string(), "tab:" + std::to_string(i)});
+        if (!tabs_[i].filePath.empty()) openPaths.insert(GitStatus::normalize(tabs_[i].filePath));
+        hits.push_back({score + 20, name, tabs_[i].filePath.empty() ? std::string("open tab") : displayPath(tabs_[i].filePath), "tab:" + std::to_string(i)});
     }
     refreshProjectFileList();
     for (const std::string& rel : projectFiles_) {
         int score = fuzzyScore(query, rel);
         if (score < 0) continue;
         std::string full = (fs::path(sidebarRoot_) / rel).string();
-        if (openPaths.count(full)) continue;
+        if (openPaths.count(GitStatus::normalize(full))) continue;
         hits.push_back({score, fs::path(rel).filename().string(), rel, "file:" + full});
     }
     std::stable_sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return a.score > b.score; });

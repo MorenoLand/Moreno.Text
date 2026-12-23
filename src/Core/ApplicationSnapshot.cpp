@@ -92,6 +92,11 @@ int Application::runSnapshots(const std::string& folder) {
     consoleOpen_ = true; shoot("console"); consoleOpen_ = false;
     statusPopup_ = StatusPopup::Indent; popupX_ = 1000.f; popupY_ = 500.f; popupSelected_ = 1; shoot("indent_popup"); statusPopup_ = StatusPopup::None;
     showFileAssociations(); shoot("associations"); assocOpen_ = false;
+    for (auto& child : sidebarTree_.children) if (child.folder) { child.expanded = true; refreshSidebarNode(child); }
+    motion(60, 170); shoot("sidebar_open"); motion(0, 0);
+    sidebarContextItems_ = sidebarMenuItems(true, false); sidebarContextX_ = 60.f; sidebarContextY_ = 130.f; sidebarContextHover_ = 1; sidebarContextOpen_ = true; shoot("sidebar_menu"); sidebarContextOpen_ = false;
+    commandGotoAnything(); goto_.query = "gu"; goto_.cur = goto_.anc = 2; updateGotoResults(); shoot("goto_file"); goto_.active = false;
+    setLayoutColumns(2); shoot("split"); setLayoutColumns(1);
     minimapVisible_ = false; shoot("no_minimap"); minimapVisible_ = true;
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glDeleteFramebuffers(1, &fbo); glDeleteTextures(1, &color);

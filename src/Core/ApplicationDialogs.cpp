@@ -147,7 +147,7 @@ void Application::drawDialogs(float ww, float wh) {
         GLRenderer::setDrawMode(0);
     };
     const ThemeColor panelBg = ui.surface(), panelEdge = ui.edge(), titleBg = ui.sideBar, fieldBg = ui.field(), button = ui.button(), buttonHot = ui.buttonHot();
-    const ThemeColor textColor = ui.label(), dim = ui.dim(), accent = ui.accent();
+    const ThemeColor textColor{0.88f, 0.89f, 0.91f, 1.f}, dim{0.60f, 0.62f, 0.65f, 1.f}, accent = ui.accent();   // the grays are mapped to the theme when the text is drawn
     auto label = [&](const std::string& s, float x, float y, ThemeColor c) { font.drawText(s, x, y, c.r, c.g, c.b, 1.f); };
     auto centered = [&](const std::string& s, const Rect& r, ThemeColor c) {
         font.drawText(s, r.x + (r.w - font.measureText(s)) * 0.5f, r.y + (r.h - font.lineHeight()) * 0.5f, c.r, c.g, c.b, 1.f);
@@ -162,7 +162,7 @@ void Application::drawDialogs(float ww, float wh) {
         flush();
         drawLogo(p.x + 12.f, p.y + 9.f, 18.f);
         label("About Moreno Text", p.x + 38.f, p.y + (36.f - font.lineHeight()) * 0.5f, textColor);
-        Shapes::cross(v, close.x + close.w * 0.5f, close.y + close.h * 0.5f, 4.6f, textColor);
+        Shapes::cross(v, close.x + close.w * 0.5f, close.y + close.h * 0.5f, 4.6f, ui.label());
         flush();
         drawLogo(p.x + (p.w - 72.f) * 0.5f, p.y + 50.f, 72.f, aboutLogoTexture());
         auto middle = [&](const std::string& s, float y, ThemeColor c, float scale) {
@@ -197,7 +197,7 @@ void Application::drawDialogs(float ww, float wh) {
         if (assocScroll_ + i == assocHoverRow_) Shapes::roundRect(v, l.list.x + 4.f, ry, l.list.x + l.list.w - 4.f, ry + l.rowH, 4.f, ui.selected());
         bool on = assocEntries_[assocScroll_ + i].checked;
         float bx = l.list.x + 10.f, by = ry + 4.f;
-        Shapes::roundRect(v, bx, by, bx + 14.f, by + 14.f, 3.f, on ? accent : dim);
+        Shapes::roundRect(v, bx, by, bx + 14.f, by + 14.f, 3.f, on ? accent : ui.dim());
         if (!on) Shapes::roundRect(v, bx + 1.f, by + 1.f, bx + 13.f, by + 13.f, 2.f, fieldBg);
         else { Shapes::line(v, {bx + 3.5f, by + 7.f}, {bx + 6.f, by + 9.8f}, 1.6f, ThemeColor{1.f, 1.f, 1.f, 1.f}); Shapes::line(v, {bx + 6.f, by + 9.8f}, {bx + 10.8f, by + 4.4f}, 1.6f, ThemeColor{1.f, 1.f, 1.f, 1.f}); }
     }
@@ -227,7 +227,7 @@ void Application::drawDialogs(float ww, float wh) {
 
     drawLogo(l.panel.x + 12.f, l.panel.y + 9.f, 18.f);
     label("File Associations", l.panel.x + 38.f, l.panel.y + (36.f - font.lineHeight()) * 0.5f, textColor);
-    Shapes::cross(v, tc.x + tc.w * 0.5f, tc.y + tc.h * 0.5f, 4.6f, textColor);
+    Shapes::cross(v, tc.x + tc.w * 0.5f, tc.y + tc.h * 0.5f, 4.6f, ui.label());
     flush();
     label(fitLine(font, "Tick the types Moreno Text should open. Untick to release them.", l.panel.w - 32.f), l.panel.x + 16.f, l.panel.y + 46.f, dim);
     for (int i = 0; i < l.visibleRows && assocScroll_ + i < total; ++i) {
