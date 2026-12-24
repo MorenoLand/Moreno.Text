@@ -215,6 +215,7 @@ int Application::runSelfTest(const std::string& resultPath) {
         const auto toggle = [&](const char* name) { click(60.f, top + row(name) - sidebarScrollY_ + 6.f); };
         toggle("one"); toggle("two"); toggle("three");
         check("folders open by clicking", row("deep.txt") > 0.f);
+        check("the side bar starts with the folders", !openFilesShown_ && sidebarFilesH() == 0.f);
         const auto changed = [&](const char* name) { std::ofstream(dir / "one" / "two" / name) << "x"; sidebarRefreshAt_ = 0; sidebarRefreshPending_ = true; update(); };
         changed("new.txt"); changed("newer.txt");
         check("folders stay open when files change", row("newer.txt") > 0.f && row("deep.txt") > 0.f);

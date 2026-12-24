@@ -1364,7 +1364,7 @@ void Application::loadCaretSettings() {
     autoCompleteOn_ = settings.get<bool>("auto_complete", true);
     acDelayMs_ = std::max(0, settings.get<int>("auto_complete_delay", 0));
     loadViSetting();
-    openFilesShown_ = settings.get<bool>("side_bar_open_files", true);
+    openFilesShown_ = settings.get<bool>("side_bar_open_files", false);
     if (titlebar_) titlebar_->setMenuVisible(settings.get<bool>("menu_visible", true));
     fontAtlas().setLinePadding(static_cast<float>(settings.get<int>("line_padding_top", 0) + settings.get<int>("line_padding_bottom", 0)));
     copyEmpty_ = settings.get<bool>("copy_with_empty_selection", true);

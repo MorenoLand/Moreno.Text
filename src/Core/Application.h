@@ -473,7 +473,7 @@ public:
     bool handleSidebarKey(const SDL_Event& e);
     bool clickOpenFile(const SDL_Event& e, float top);
     void drawOpenFiles(class FontAtlas& font, std::vector<float>& v, const std::function<void(const std::string&, float, float, float, const ThemeColor&)>& text, float top, float bottom, float scale);
-    bool openFilesShown_ = true, sidebarFocus_ = false;
+    bool openFilesShown_ = false, sidebarFocus_ = false;
     size_t sidebarCursor_ = 0;
     bool applySession(const nlohmann::json& data);
     void openWorkspace(const std::string& path);
