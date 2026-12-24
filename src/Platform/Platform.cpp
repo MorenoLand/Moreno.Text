@@ -12,9 +12,11 @@ namespace Platform {
         // DWMWA_WINDOW_CORNER_PREFERENCE: Win11 22H2+
         // 0=Default, 1=DoNotRound, 2=Round, 3=RoundSmall
         enum DWM_WINDOW_CORNER_PREFERENCE { DWMWCP_DEFAULT = 0, DWMWCP_DONOTROUND = 1, DWMWCP_ROUND = 2, DWMWCP_ROUNDSMALL = 3 };
-        DWM_WINDOW_CORNER_PREFERENCE pref = radius > 4 ? DWMWCP_ROUND : DWMWCP_ROUNDSMALL;
+        DWM_WINDOW_CORNER_PREFERENCE pref = radius <= 0 ? DWMWCP_DONOTROUND : radius > 4 ? DWMWCP_ROUND : DWMWCP_ROUNDSMALL;
         HRESULT hr = DwmSetWindowAttribute(hwnd, 33, &pref, sizeof(pref));
         (void)hr;
+        const COLORREF border = radius <= 0 ? 0xFFFFFFFEu : 0xFFFFFFFFu;   // DWMWA_BORDER_COLOR: none for windows that draw their own shape, else the system default
+        DwmSetWindowAttribute(hwnd, 34, &border, sizeof(border));
     }
     bool isWindows11OrLater() {
         HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");

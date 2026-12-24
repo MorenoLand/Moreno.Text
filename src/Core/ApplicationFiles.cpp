@@ -95,7 +95,7 @@ void Application::applyLiveSettings() {
     syntax_->setTabSize(tabSize_);
     syntax_->setUseTabs(useTabs_);
     bool wrap = settings.get<bool>("word_wrap", wordWrap_);
-    if (wrap != wordWrap_) { wordWrap_ = wrap; visualLines_.clear(); }
+    if (wrap != wordWrap_) { wordWrap_ = wrap; }
     wrapColumn_ = std::clamp(settings.get<int>("wrap_width", wrapColumn_), 0, 400);
     rulers_ = settings.get<std::vector<int>>("rulers", std::vector<int>());
     autoPair_ = settings.get<bool>("auto_match_enabled", autoPair_);
@@ -108,11 +108,13 @@ void Application::applyLiveSettings() {
     matchSelection_ = settings.get<bool>("match_selection", true);
     int wantedFont = std::clamp(settings.get<int>("font_size", fontSize_), 8, 48);
     if (wantedFont != fontSize_) changeFontSize(wantedFont - fontSize_);
+    if (settings.get<std::string>("font_face", "") != editorFontFace_) loadEditorFont(fontSize_);
     std::string scheme = settings.get<std::string>("color_scheme", "");
     if (!scheme.empty() && scheme != ThemeEngine::instance().path() && fs::exists(scheme)) applyColorScheme(scheme);
     bool spell = settings.get<bool>("spell_check", spellCheck_);
     if (spell != spellCheck_) { spellCheck_ = spell && ensureSpellDictionary(); }
-    visualLines_.clear();
+    applySyntaxSettings();
+   
     syntaxDirty_ = true;
     pluginStatusText_ = "Settings applied";
     pluginStatusUntil_ = SDL_GetTicks() + 2500;

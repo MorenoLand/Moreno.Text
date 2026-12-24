@@ -277,6 +277,8 @@ struct Pattern {
     mutable std::shared_ptr<OnigRegex> regex;
     mutable bool compileTried = false;
     mutable bool anchored = false;            // uses \G, so its match depends on where the last match ended
+    struct LineMatch { uint64_t line = 0; size_t from = 0; bool found = false; OnigRegex::Match match; };
+    mutable LineMatch onLine;                 // the last search, and the line it was made on
     std::vector<std::string> scope;
     std::map<int, std::vector<std::string>> captures;
     enum Action { None, Push, Pop, Set, Branch, Fail } action = None;
@@ -297,6 +299,7 @@ struct Context {
     std::string name;
     std::vector<std::string> metaScope, metaContentScope;
     bool includePrototype = true;
+    bool fromPrototype = false;               // the prototype leads here, so applying it again would never end
     bool clearScopes = false;
     bool metaPrepend = false, metaAppend = false;
     bool hasMetaScope = false, hasMetaContentScope = false;
@@ -309,9 +312,6 @@ struct SublimeSyntax::Impl {
     std::map<std::string, std::string> variables;
     std::map<std::string, std::shared_ptr<Context>> contexts;
     std::vector<std::shared_ptr<Context>> anonymous;
-    std::vector<std::string> extends;
-    std::string sourcePath;
-    bool resolved = false;
     std::string baseScope;
     int anonCounter = 0;
 };
@@ -445,49 +445,125 @@ struct Loader {
 
 }  // namespace
 
+namespace {
+
+// The text without its variables and contexts, which are nearly all of it. Notes whether there are contexts and a main one.
+std::string headerOf(const std::string& text, bool& hasContexts, bool& hasMain) {
+    std::string header, key;
+    size_t mainIndent = std::string::npos;
+    for (size_t at = 0; at < text.size();) {
+        size_t nl = text.find('\n', at), end = nl == std::string::npos ? text.size() : nl + 1;
+        size_t first = text.find_first_not_of(" \t\r\n", at);
+        if (first >= end || text[first] == '#') { at = end; continue; }
+        if (first == at && text[at] != '-' && text[at] != '%') {
+            key = text.substr(at, text.find_first_of(":\r\n", at) - at);
+            if (key.size() > 1 && (key[0] == '"' || key[0] == '\'')) key = key.substr(1, key.size() - 2);
+            hasContexts = hasContexts || key == "contexts";
+        } else if (key == "contexts") {
+            if (mainIndent == std::string::npos) mainIndent = first - at;
+            const size_t quote = text[first] == '"' || text[first] == '\'' ? 1 : 0;
+            if (first - at == mainIndent && text.compare(first + quote, 4, "main") == 0 && first + 2 * quote + 4 < text.size() && text[first + 2 * quote + 4] == ':') hasMain = true;
+        }
+        if (key != "contexts" && key != "variables") header.append(text, at, end - at);
+        at = end;
+    }
+    return header;
+}
+
+}  // namespace
+
 std::shared_ptr<SublimeSyntax> SublimeSyntax::parse(const std::string& yamlText, std::string& error) {
+    auto syn = open(yamlText, error);
+    if (!syn || !syn->extends_.empty()) return syn;
+    syn->load();
+    if (!syn->impl_->contexts.count("main")) { error = "no main context"; return nullptr; }
+    return syn;
+}
+
+std::shared_ptr<SublimeSyntax> SublimeSyntax::open(std::string yamlText, std::string& error) {
     json doc;
-    try { doc = Yaml(yamlText).parse(); } catch (const std::exception& e) { error = e.what(); return nullptr; }
+    bool hasContexts = false, hasMain = false;
+    try { doc = Yaml(headerOf(yamlText, hasContexts, hasMain)).parse(); } catch (const std::exception& e) { error = e.what(); return nullptr; }
     if (!doc.is_object()) { error = "not a mapping"; return nullptr; }
     bool extending = doc.contains("extends");
-    if (!extending && (!doc.contains("contexts") || !doc["contexts"].is_object())) { error = "no contexts"; return nullptr; }
+    if (!extending && !hasContexts) { error = "no contexts"; return nullptr; }
+    if (!extending && !hasMain) { error = "no main context"; return nullptr; }
     std::shared_ptr<SublimeSyntax> syn(new SublimeSyntax());
-    syn->name_ = doc.value("name", std::string());
-    syn->scope_ = doc.value("scope", std::string());
+    syn->text_ = std::move(yamlText);
+    syn->hasMain_ = hasMain;
+    syn->resolved_ = !extending;
+    syn->name_ = doc.contains("name") && doc["name"].is_string() ? doc["name"].get<std::string>() : std::string();
+    syn->scope_ = doc.contains("scope") && doc["scope"].is_string() ? doc["scope"].get<std::string>() : std::string();
     if (doc.contains("hidden") && doc["hidden"].is_boolean()) syn->hidden_ = doc["hidden"].get<bool>();
     syn->impl_->baseScope = syn->scope_;
     if (doc.contains("first_line_match") && doc["first_line_match"].is_string()) syn->firstLine_ = doc["first_line_match"].get<std::string>();
     if (doc.contains("file_extensions") && doc["file_extensions"].is_array())
         for (auto& e : doc["file_extensions"]) if (e.is_string()) syn->extensions_.push_back(e.get<std::string>());
-    if (doc.contains("variables") && doc["variables"].is_object())
-        for (auto it = doc["variables"].begin(); it != doc["variables"].end(); ++it)
-            if (it.value().is_string()) syn->impl_->variables[it.key()] = it.value().get<std::string>();
     if (extending) {
-        if (doc["extends"].is_string()) syn->impl_->extends.push_back(doc["extends"].get<std::string>());
-        else if (doc["extends"].is_array()) for (auto& e : doc["extends"]) if (e.is_string()) syn->impl_->extends.push_back(e.get<std::string>());
+        if (doc["extends"].is_string()) syn->extends_.push_back(doc["extends"].get<std::string>());
+        else if (doc["extends"].is_array()) for (auto& e : doc["extends"]) if (e.is_string()) syn->extends_.push_back(e.get<std::string>());
     }
-    Loader loader{*syn->impl_};
-    if (doc.contains("contexts") && doc["contexts"].is_object())
-        for (auto it = doc["contexts"].begin(); it != doc["contexts"].end(); ++it)
-            syn->impl_->contexts[it.key()] = loader.makeContext(it.key(), it.value());
-    syn->impl_->resolved = !extending;
-    if (std::getenv("MORENO_SYNTAX_DEBUG")) std::fprintf(stderr, "contexts parsed: %zu (else-pop %d)", syn->impl_->contexts.size(), static_cast<int>(syn->impl_->contexts.count("else-pop")));
-    if (std::getenv("MORENO_SYNTAX_DEBUG")) std::fputc(10, stderr);
-    if (std::getenv("MORENO_SYNTAX_LIST")) for (auto& kv : syn->impl_->contexts) { std::fputs(kv.first.c_str(), stdout); std::fputc(10, stdout); }
-    if (!extending && !syn->impl_->contexts.count("main")) { error = "no main context"; return nullptr; }
     return syn;
+}
+
+// Marks every context the prototype can lead to.
+static void markFromPrototype(Context& ctx, const std::map<std::string, std::shared_ptr<Context>>& contexts) {
+    if (ctx.fromPrototype) return;
+    ctx.fromPrototype = true;
+    const auto follow = [&](const std::string& name) { auto it = contexts.find(name); if (it != contexts.end()) markFromPrototype(*it->second, contexts); };
+    for (Pattern& p : ctx.patterns) {
+        if (p.kind == Pattern::Include) follow(p.includeName);
+        for (auto& name : p.targets) follow(name);
+        for (auto& name : p.branchTargets) follow(name);
+        for (auto& inl : p.inlineTargets) markFromPrototype(*inl, contexts);
+    }
+}
+
+// Reads the variables and contexts the first time they are needed, and merges in those of the syntaxes this one extends.
+void SublimeSyntax::load() const {
+    if (loaded_.load()) return;
+    static std::recursive_mutex loadMutex;
+    std::lock_guard<std::recursive_mutex> lock(loadMutex);
+    if (loaded_.load()) return;
+    Impl& impl = *impl_;
+    try {
+        json doc = Yaml(text_).parse();
+        if (doc.contains("variables") && doc["variables"].is_object())
+            for (auto it = doc["variables"].begin(); it != doc["variables"].end(); ++it)
+                if (it.value().is_string()) impl.variables[it.key()] = it.value().get<std::string>();
+        Loader loader{impl};
+        if (doc.contains("contexts") && doc["contexts"].is_object())
+            for (auto it = doc["contexts"].begin(); it != doc["contexts"].end(); ++it)
+                impl.contexts[it.key()] = loader.makeContext(it.key(), it.value());
+        if (!parents_.empty()) inherit();
+        if (auto prototype = impl.contexts.find("prototype"); prototype != impl.contexts.end()) markFromPrototype(*prototype->second, impl.contexts);
+    } catch (const std::exception& e) {
+        impl.contexts.clear();
+        if (std::getenv("MORENO_SYNTAX_DEBUG")) std::fprintf(stderr, "syntax failed: %s: %s\n", name_.c_str(), e.what());
+    }
+    if (std::getenv("MORENO_SYNTAX_LIST")) for (auto& kv : impl.contexts) { std::fputs(kv.first.c_str(), stdout); std::fputc(10, stdout); }
+    std::string().swap(text_);
+    loaded_.store(true);
 }
 
 // ── Tokenizing ───────────────────────────────────────────────────────────────────────────────────────────
 
 namespace {
 
+// The patterns that apply in a context, and which of them matches first on the current line.
+struct CandidateList {
+    std::vector<const Pattern*> patterns;
+    bool anchored = false;              // one of them uses \G, so nothing can be kept between steps
+    uint64_t line = 0;
+    long minStart = -1, minIdx = -1;
+};
+
 struct Frame {
     const Context* ctx = nullptr;
     const std::vector<std::shared_ptr<Context>>* withPrototype = nullptr;
     std::shared_ptr<Context> temp;      // an embed context built for this frame
     size_t metaCount = 0, contentCount = 0;
-    std::shared_ptr<std::vector<const Pattern*>> candidates;   // the patterns that apply here, expanded once per frame
+    std::shared_ptr<CandidateList> candidates;   // the patterns that apply here, expanded once per frame
 };
 
 struct Resolved { const Context* ctx = nullptr; std::shared_ptr<Context> keep; };
@@ -500,7 +576,7 @@ struct Tokenizer {
     std::string joined;                 // `scopes` joined with spaces, kept in step with it
     std::vector<size_t> joinedEnd;      // joined.size() after each scope, so any prefix is a substr
     std::vector<ScopeSpan> spans;
-    std::deque<std::shared_ptr<Context>> temps;
+    std::map<std::pair<const Pattern*, const SublimeSyntax::Impl*>, std::shared_ptr<Context>> temps;   // one embed context per embedding pattern
     std::map<const SublimeSyntax::Impl*, std::shared_ptr<SublimeSyntax>> libraryHold;
 
     // Backtracking for branch/fail: the state before a branch pattern ran, so a failing alternative can be undone.
@@ -516,7 +592,11 @@ struct Tokenizer {
     };
     std::vector<Snapshot> snapshots;
     size_t maxDepth = 0;
-    std::map<std::pair<const Context*, const void*>, std::shared_ptr<std::vector<const Pattern*>>> candidateCache;
+    std::map<std::pair<const Context*, const void*>, std::shared_ptr<CandidateList>> candidateCache;
+    uint64_t lineStamp = 0;             // never repeats, so a match remembered for another line is never used
+    std::string line, scopeText;
+    OnigRegex::Match bestMatch;
+    std::unordered_map<uint64_t, int> seenStates;
     long rewindCount = 0;
     double msSelect = 0, msAfter = 0;
     long steps = 0, lineCount = 0;
@@ -552,13 +632,13 @@ struct Tokenizer {
             size_t hash = name.find('#', suffix);
             if (hash != std::string::npos) ctxName = name.substr(hash + 1);
             std::string base = fs::path(path).filename().string();
-            const SublimeSyntax::Impl* byName = nullptr;
+            const SublimeSyntax* match = nullptr;
             for (auto& other : library->all()) {
-                const SublimeSyntax::Impl* oi = other->impl();
-                if (oi->sourcePath == path) { byName = oi; break; }
-                if (!byName && fs::path(oi->sourcePath).filename().string() == base) byName = oi;
+                if (other->sourcePath() == path) { match = other.get(); break; }
+                if (!match && fs::path(other->sourcePath()).filename().string() == base) match = other.get();
             }
-            if (!byName) return nullptr;
+            if (!match) return nullptr;
+            const SublimeSyntax::Impl* byName = match->impl();
             auto found = byName->contexts.find(ctxName);
             if (found == byName->contexts.end()) return nullptr;
             *foundOwner = byName;
@@ -573,7 +653,7 @@ struct Tokenizer {
     // The patterns that apply in a frame, includes expanded, prototype and with_prototype first.
     void collect(const Context& ctx, const SublimeSyntax::Impl& owner, std::vector<const Pattern*>& out, int depth, bool top) const {
         if (depth > 12) return;
-        if (top && ctx.includePrototype) {
+        if (top && ctx.includePrototype && !ctx.fromPrototype) {
             auto proto = owner.contexts.find("prototype");
             if (proto != owner.contexts.end() && proto->second.get() != &ctx) collect(*proto->second, owner, out, depth + 1, false);
         }
@@ -633,13 +713,14 @@ struct Tokenizer {
         stack.pop_back();
     }
 
-    std::vector<ScopeSpan> run(const std::string& text) {
+    std::vector<ScopeSpan> run(const std::string& text, const SublimeSyntax::Progress& progress) {
         const Context* mainCtx = root.contexts.at("main").get();
         scopes.clear(); joined.clear(); joinedEnd.clear();
         if (!root.baseScope.empty()) pushScope(root.baseScope);
         pushFrame(mainCtx, nullptr, nullptr);
         size_t lineStart = 0, startPos = 0;
-        long rewinds = 0;
+        long rewinds = 0;            // since the furthest line reached so far
+        size_t furthest = 0;
         while (lineStart < text.size()) {
             size_t nl = text.find('\n', lineStart);
             size_t lineEnd = nl == std::string::npos ? text.size() : nl + 1;
@@ -651,9 +732,12 @@ struct Tokenizer {
                 startPos = jumpPos;
                 ++rewindCount;
                 if (++rewinds > 20000) break;  // a grammar that keeps failing; give up on the rest
+                if (progress && !progress(spans, lineStart)) break;
                 continue;
             }
             lineStart = lineEnd;
+            if (lineEnd > furthest) { furthest = lineEnd; rewinds = 0; }
+            if (progress && !progress(spans, lineEnd)) break;
         }
         return std::move(spans);
     }
@@ -662,21 +746,34 @@ struct Tokenizer {
         static const bool traceTokens = std::getenv("MORENO_SYNTAX_TRACE") != nullptr;
         static const bool debugRegex = std::getenv("MORENO_SYNTAX_DEBUG") != nullptr;
         static const bool profileRegex = std::getenv("MORENO_SYNTAX_PROFILE") != nullptr;
-        struct CachedMatch { size_t from = 0; bool found = false; OnigRegex::Match match; };
-        std::unordered_map<const Pattern*, CachedMatch> matchCache;
-        // For a pattern list used on this line: every pattern's next match, and which one starts first. Most steps only
-        // change the position, and while the position has not passed the earliest start nothing needs searching again.
-        struct ListCache { bool primed = false, fastOk = true, searched = false; long minStart = -1, minIdx = -1; std::vector<CachedMatch> entries; };
-        std::unordered_map<const void*, ListCache> listCaches;
+        static uint64_t lastStamp = 0;   // one tokenizer runs at a time
+        lineStamp = ++lastStamp;
         ++lineCount;
-        std::string line = full.substr(lineStart, lineEnd - lineStart);
+        line.assign(full, lineStart, lineEnd - lineStart);
         size_t pos = startPos, anchor = startPos;
         int guard = 0;
-        std::string scopeText;
+        // A search from an earlier position that found its first match at M, or none, still holds for any later
+        // position up to M, so each pattern is searched about once per match instead of once per token.
+        const auto matchFrom = [&](const Pattern* p) -> const OnigRegex::Match* {
+            if (!p->compileTried) {
+                p->compileTried = true;
+                std::string err;
+                p->regex = OnigRegex::compile(p->source, err);
+                if (!p->regex && debugRegex) std::fprintf(stderr, "regex error (%s): %s\n", err.c_str(), p->source.c_str());
+            }
+            if (!p->regex) return nullptr;
+            Pattern::LineMatch& last = p->onLine;
+            if (p->anchored || last.line != lineStamp || pos < last.from || (last.found && last.match.groups[0].first < static_cast<long>(pos))) {
+                auto searchStart = profileRegex ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+                last.found = p->regex->search(line, pos, anchor, last.match);
+                last.line = lineStamp; last.from = pos;
+                if (profileRegex) { const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - searchStart).count(); msSearch += ms; auto& row = profile[p->source]; row.first += ms; ++row.second; }
+            }
+            return last.found ? &last.match : nullptr;
+        };
         // Loop protection: matching nothing, then changing the stack, can bring the stack back to a state already seen at
         // this position. Some grammars do that a few times on purpose, but the same state and pattern coming round again and
         // again would never end, so after several repeats that pattern is skipped.
-        std::unordered_map<uint64_t, int> seenStates;
         size_t seenPos = std::string::npos;
         std::vector<const Pattern*> skip;
         size_t skipPos = 0, skipDepth = 0;
@@ -694,9 +791,10 @@ struct Tokenizer {
                 if (known != candidateCache.end()) frame.candidates = known->second;
                 else {
                     auto collectStart = std::chrono::steady_clock::now();
-                    auto list = std::make_shared<std::vector<const Pattern*>>();
-                    if (frame.withPrototype) for (auto& wp : *frame.withPrototype) collect(*wp, *owner, *list, 0, false);
-                    collect(*frame.ctx, *owner, *list, 0, true);
+                    auto list = std::make_shared<CandidateList>();
+                    if (frame.withPrototype) for (auto& wp : *frame.withPrototype) collect(*wp, *owner, list->patterns, 0, false);
+                    collect(*frame.ctx, *owner, list->patterns, 0, true);
+                    for (const Pattern* p : list->patterns) { if (!p->compileTried) p->anchored = p->source.find("\\G") != std::string::npos; list->anchored = list->anchored || p->anchored; }
                     frame.candidates = list;
                     candidateCache[key] = list;
                     msCollect += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - collectStart).count();
@@ -704,103 +802,43 @@ struct Tokenizer {
             }
             static const char* dumpContext = std::getenv("MORENO_SYNTAX_DUMP");
             if (dumpContext && frame.ctx->name == dumpContext) {
-                for (const Pattern* c : *frame.candidates) std::fprintf(stderr, "  candidate: %.100s\n", c->source.c_str());
+                for (const Pattern* c : frame.candidates->patterns) std::fprintf(stderr, "  candidate: %.100s\n", c->source.c_str());
             }
             // an embed's escape is live while anything above the embed is on the stack, and wins ties
             std::vector<std::pair<const Pattern*, size_t>> escapes;
             for (size_t j = stack.size(); j-- > 0;)
                 if (stack[j].temp && stack[j].temp->name == "__embed" && !stack[j].temp->patterns.empty()) escapes.emplace_back(&stack[j].temp->patterns[0], j);
-            std::vector<const Pattern*> withEscapes;
-            const std::vector<const Pattern*>* candidateList = frame.candidates.get();
-            if (!escapes.empty()) {
-                for (auto& e : escapes) withEscapes.push_back(e.first);
-                withEscapes.insert(withEscapes.end(), frame.candidates->begin(), frame.candidates->end());
-                candidateList = &withEscapes;
-            }
-            const std::vector<const Pattern*>& candidates = *candidateList;
-
+            CandidateList& list = *frame.candidates;
             const Pattern* best = nullptr;
-            OnigRegex::Match bestMatch;
             long bestStart = -1;
-            bool fastDone = false;
-            if (escapes.empty() && skip.empty()) {
-                ListCache& lc = listCaches[frame.candidates.get()];
-                const std::vector<const Pattern*>& cands = *frame.candidates;
-                if (!lc.primed) {
-                    lc.primed = true;
-                    lc.entries.assign(cands.size(), CachedMatch());
-                    for (const Pattern* p : cands) {
-                        if (!p->compileTried) {
-                            p->compileTried = true;
-                            std::string err;
-                            p->regex = OnigRegex::compile(p->source, err);
-                            p->anchored = p->source.find("\\G") != std::string::npos;
-                            if (!p->regex && debugRegex) std::fprintf(stderr, "regex error (%s): %s\n", err.c_str(), p->source.c_str());
-                        }
-                        if (p->anchored) lc.fastOk = false;
+            if (escapes.empty() && skip.empty() && !list.anchored) {
+                // While the position has not passed the earliest match, nothing needs searching again.
+                if (list.line != lineStamp || (list.minIdx >= 0 && list.minStart < static_cast<long>(pos))) {
+                    list.line = lineStamp; list.minIdx = -1; list.minStart = -1;
+                    for (size_t i = 0; i < list.patterns.size(); ++i) {
+                        const OnigRegex::Match* found = matchFrom(list.patterns[i]);
+                        if (!found || (list.minIdx >= 0 && found->groups[0].first >= list.minStart)) continue;
+                        list.minStart = found->groups[0].first; list.minIdx = static_cast<long>(i);
+                        if (list.minStart == static_cast<long>(pos)) break;   // nothing later in the list can beat this one
                     }
                 }
-                if (lc.fastOk) {
-                    auto research = [&](size_t i) {
-                        CachedMatch& entry = lc.entries[i];
-                        const Pattern* p = cands[i];
-                        entry.from = pos;
-                        entry.found = p->regex ? p->regex->search(line, pos, anchor, entry.match) : false;
-                    };
-                    auto recomputeMin = [&] {
-                        lc.minIdx = -1; lc.minStart = -1;
-                        for (size_t i = 0; i < lc.entries.size(); ++i)
-                            if (lc.entries[i].found && (lc.minIdx < 0 || lc.entries[i].match.groups[0].first < lc.minStart)) { lc.minStart = lc.entries[i].match.groups[0].first; lc.minIdx = static_cast<long>(i); }
-                    };
-                    if (!lc.searched) {
-                        lc.searched = true;
-                        for (size_t i = 0; i < cands.size(); ++i) research(i);
-                        recomputeMin();
-                    } else if (lc.minIdx >= 0 && lc.minStart < static_cast<long>(pos)) {
-                        for (size_t i = 0; i < cands.size(); ++i)
-                            if (lc.entries[i].found && lc.entries[i].match.groups[0].first < static_cast<long>(pos)) research(i);
-                        recomputeMin();
-                    }
-                    if (lc.minIdx >= 0) { best = cands[static_cast<size_t>(lc.minIdx)]; bestMatch = lc.entries[static_cast<size_t>(lc.minIdx)].match; bestStart = lc.minStart; }
-                    fastDone = true;
-                }
-            }
-            long escapeStart = -1;   // where the nearest live escape matches; nothing may consume across it
-            if (!fastDone) for (const Pattern* p : candidates) {
-                if (!skip.empty() && std::find(skip.begin(), skip.end(), p) != skip.end()) continue;
-                if (!p->compileTried) {
-                    p->compileTried = true;
-                    std::string err;
-                    p->regex = OnigRegex::compile(p->source, err);
-                    p->anchored = p->source.find("\\G") != std::string::npos;
-                    if (!p->regex && debugRegex) std::fprintf(stderr, "regex error (%s): %s\n", err.c_str(), p->source.c_str());
-                }
-                if (!p->regex) continue;
-                // A search from an earlier position that found its first match at M, or none, still holds for any later
-                // position up to M, so each pattern is searched about once per match instead of once per token.
-                const OnigRegex::Match* found = nullptr;
-                OnigRegex::Match fresh;
-                auto cached = p->anchored ? matchCache.end() : matchCache.find(p);
-                if (cached != matchCache.end() && pos >= cached->second.from && (!cached->second.found || static_cast<long>(pos) <= cached->second.match.groups[0].first)) {
-                    if (!cached->second.found) continue;
-                    found = &cached->second.match;
-                } else {
-                    auto searchStart = profileRegex ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
-                    bool ok = p->regex->search(line, pos, anchor, fresh);
-                    if (profileRegex) { msSearch += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - searchStart).count(); profile[p->source].first += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - searchStart).count(); ++profile[p->source].second; }
-                    if (!p->anchored) {
-                        auto& entry = matchCache[p];
-                        entry.from = pos; entry.found = ok;
-                        if (ok) { entry.match = fresh; found = &entry.match; }
-                    } else if (ok) found = &fresh;
-                    if (!ok) continue;
-                }
-                long start = found->groups[0].first;
-                bool isEscape = false;
-                for (auto& e : escapes) if (e.first == p) { isEscape = true; break; }
-                if (isEscape) { if (escapeStart < 0 || start < escapeStart) escapeStart = start; }
-                else if (escapeStart >= 0 && start < escapeStart && found->groups[0].second > escapeStart) continue;
-                if (best == nullptr || start < bestStart) { best = p; bestMatch = *found; bestStart = start; if (start == static_cast<long>(pos)) break; }
+                if (list.minIdx >= 0) { best = list.patterns[static_cast<size_t>(list.minIdx)]; bestMatch = best->onLine.match; bestStart = list.minStart; }
+            } else {
+                long escapeStart = -1;   // where the nearest live escape matches; nothing may consume across it
+                const auto consider = [&](const Pattern* p, bool isEscape) {   // true once nothing later can win
+                    if (!skip.empty() && std::find(skip.begin(), skip.end(), p) != skip.end()) return false;
+                    const OnigRegex::Match* found = matchFrom(p);
+                    if (!found) return false;
+                    const long start = found->groups[0].first;
+                    if (isEscape) { if (escapeStart < 0 || start < escapeStart) escapeStart = start; }
+                    else if (escapeStart >= 0 && start < escapeStart && found->groups[0].second > escapeStart) return false;
+                    if (best != nullptr && start >= bestStart) return false;
+                    best = p; bestMatch = *found; bestStart = start;
+                    return start == static_cast<long>(pos);
+                };
+                bool settled = false;
+                for (auto& e : escapes) if ((settled = consider(e.first, true))) break;
+                if (!settled) for (const Pattern* p : list.patterns) if (consider(p, false)) break;
             }
             auto selectedAt = profileRegex ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
             if (profileRegex) msSelect += std::chrono::duration<double, std::milli>(selectedAt - stepStart).count();
@@ -808,7 +846,7 @@ struct Tokenizer {
             if (frame.temp && frame.temp->name == "__embed") {
                 // handled through its first pattern (the escape), which collect() lists first
             }
-            if (traceTokens) std::fprintf(stderr, "pos=%zu ctx=%s depth=%zu candidates=%zu best=%.40s scopes=%s\n", pos, frame.ctx->name.c_str(), stack.size(), candidates.size(), best ? best->source.c_str() : "(none)", joined.c_str());
+            if (traceTokens) std::fprintf(stderr, "pos=%zu ctx=%s depth=%zu candidates=%zu best=%.40s scopes=%s\n", pos, frame.ctx->name.c_str(), stack.size(), list.patterns.size(), best ? best->source.c_str() : "(none)", joined.c_str());
             if (!best) { currentScopes(scopeText); emit(lineStart + pos, lineStart + line.size(), scopeText); pos = line.size(); break; }
 
             size_t ms = static_cast<size_t>(bestMatch.groups[0].first), me = static_cast<size_t>(bestMatch.groups[0].second);
@@ -886,17 +924,20 @@ struct Tokenizer {
                 }
                 for (auto& inl : best->inlineTargets) targets.push_back({inl.get(), inl});
                 if (best->kind == Pattern::Embed) {
-                    auto temp = std::make_shared<Context>();
-                    temp->name = "__embed";
-                    temp->owner = owner;
-                    temp->metaContentScope = best->embedScopeNames;
-                    Pattern esc;
-                    esc.owner = patternOwner;
-                    esc.source = best->escape;
-                    esc.captures = best->escapeCaptures;
-                    esc.action = Pattern::Pop;
-                    temp->patterns.push_back(esc);
-                    temps.push_back(temp);
+                    std::shared_ptr<Context>& temp = temps[{best, owner}];
+                    if (!temp) {
+                        temp = std::make_shared<Context>();
+                        temp->name = "__embed";
+                        temp->owner = owner;
+                        temp->metaContentScope = best->embedScopeNames;
+                        Pattern esc;
+                        esc.owner = patternOwner;
+                        esc.source = best->escape;
+                        esc.anchored = esc.source.find("\\G") != std::string::npos;
+                        esc.captures = best->escapeCaptures;
+                        esc.action = Pattern::Pop;
+                        temp->patterns.push_back(esc);
+                    }
                     // The escape lives in its own frame and the embedded context goes on top of it, so a `set` inside the
                     // embedded syntax replaces that context only and the escape stays live until it matches.
                     targets.push_back({temp.get(), temp});
@@ -989,12 +1030,13 @@ struct Tokenizer {
 
 }  // namespace
 
-std::vector<ScopeSpan> SublimeSyntax::tokenize(const std::string& text, const SyntaxLibrary* library) const {
+std::vector<ScopeSpan> SublimeSyntax::tokenize(const std::string& text, const SyntaxLibrary* library, const Progress& progress) const {
     static std::mutex tokenizeMutex;  // patterns compile their regexes lazily, so one tokenizer runs at a time
     std::lock_guard<std::mutex> lock(tokenizeMutex);
+    if (!impl()->contexts.count("main")) return {};   // its contexts turned out to be unreadable
     Tokenizer t(*impl_, library);
     auto runStart = std::chrono::steady_clock::now();
-    auto out = t.run(text);
+    auto out = t.run(text, progress);
     t.msTotal = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - runStart).count();
     if (std::getenv("MORENO_SYNTAX_PROFILE")) {
         std::fprintf(stderr, "total %.0f ms: building pattern lists %.0f ms, regex searches %.0f ms\n", t.msTotal, t.msCollect, t.msSearch);
@@ -1026,6 +1068,16 @@ std::shared_ptr<SublimeSyntax> SyntaxLibrary::byName(const std::string& name) co
     return nullptr;
 }
 
+static std::string readWhole(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) return {};
+    std::string text(static_cast<size_t>(std::max<std::streamoff>(in.tellg(), 0)), '\0');
+    in.seekg(0);
+    in.read(text.data(), static_cast<std::streamsize>(text.size()));
+    text.resize(static_cast<size_t>(in.gcount()));
+    return text;
+}
+
 size_t SyntaxLibrary::loadDirectory(const std::string& dir) {
     size_t added = 0;
     std::error_code ec;
@@ -1033,13 +1085,11 @@ size_t SyntaxLibrary::loadDirectory(const std::string& dir) {
     for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; it != end; it.increment(ec)) {
         if (ec) break;
         if (!it->is_regular_file(ec) || it->path().extension() != ".sublime-syntax") continue;
-        std::ifstream in(it->path(), std::ios::binary);
-        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         std::string err;
-        auto syn = SublimeSyntax::parse(text, err);
+        auto syn = SublimeSyntax::open(readWhole(it->path()), err);
         if (syn) {
             // the path Sublime would give it, so `extends: Packages/JavaScript/JavaScript.sublime-syntax` finds its parent
-            syn->impl_->sourcePath = "Packages/" + fs::relative(it->path(), dir, ec).generic_string();
+            syn->sourcePath_ = "Packages/" + it->path().lexically_relative(dir).generic_string();
             add(syn); ++added;
         }
     }
@@ -1072,9 +1122,7 @@ bool inflateEntry(const std::string& data, size_t offset, uint32_t compSize, uin
 }  // namespace
 
 size_t SyntaxLibrary::loadPackage(const std::string& packagePath) {
-    std::ifstream in(packagePath, std::ios::binary);
-    if (!in) return 0;
-    std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::string data = readWhole(packagePath);
     if (data.size() < 22) return 0;
     size_t eocd = std::string::npos;
     for (size_t i = data.size() - 22 + 1; i-- > 0 && data.size() - i < 65557;) if (rd32(data, i) == 0x06054b50) { eocd = i; break; }
@@ -1096,8 +1144,8 @@ size_t SyntaxLibrary::loadPackage(const std::string& packagePath) {
         std::string text;
         if (!inflateEntry(data, dataOffset, comp, raw, method, text)) continue;
         std::string err;
-        auto syn = SublimeSyntax::parse(text, err);
-        if (syn) { syn->impl_->sourcePath = "Packages/" + fs::path(packagePath).stem().string() + "/" + name; add(syn); ++added; }
+        auto syn = SublimeSyntax::open(std::move(text), err);
+        if (syn) { syn->sourcePath_ = "Packages/" + fs::path(packagePath).stem().string() + "/" + name; add(syn); ++added; }
         else if (std::getenv("MORENO_SYNTAX_DEBUG")) std::fprintf(stderr, "syntax failed: %s: %s", name.c_str(), err.c_str()), std::fputc(10, stderr);
     }
     return added;
@@ -1136,7 +1184,7 @@ void checkContextRegexes(const Context& ctx, const std::string& owner, std::vect
 std::vector<std::string> SyntaxLibrary::regexProblems() const {
     std::vector<std::string> problems;
     for (auto& syn : syntaxes_)
-        for (auto& kv : syn->impl_->contexts) checkContextRegexes(*kv.second, syn->name_, problems, 0);
+        for (auto& kv : syn->impl()->contexts) checkContextRegexes(*kv.second, syn->name_, problems, 0);
     return problems;
 }
 
@@ -1152,6 +1200,7 @@ namespace {
 std::shared_ptr<Context> cloneContext(const Context& src, const SublimeSyntax::Impl* owner) {
     auto copy = std::make_shared<Context>(src);
     copy->owner = owner;
+    copy->fromPrototype = false;
     for (Pattern& p : copy->patterns) {
         p.regex.reset();
         p.compileTried = false;
@@ -1176,73 +1225,76 @@ void reexpand(Context& ctx, const std::map<std::string, std::string>& vars) {
 }  // namespace
 
 void SyntaxLibrary::resolveExtends() {
-    // a syntax is resolved once every parent it names is
+    // a syntax is resolved once every parent it names is; the contexts are merged when it is first used
     for (int round = 0; round < 8; ++round) {
         bool changed = false;
         for (auto& syn : syntaxes_) {
-            SublimeSyntax::Impl& impl = *syn->impl_;
-            if (impl.resolved) continue;
+            if (syn->resolved_) continue;
             std::vector<std::shared_ptr<SublimeSyntax>> parents;
             bool ready = true;
-            for (const std::string& ref : impl.extends) {
+            for (const std::string& ref : syn->extends_) {
                 std::shared_ptr<SublimeSyntax> found;
                 std::string base = fs::path(ref).filename().string();
-                std::string pkgDir = fs::path(impl.sourcePath).parent_path().string();
+                std::string pkgDir = fs::path(syn->sourcePath_).parent_path().string();
                 for (auto& cand : syntaxes_) {
                     if (cand == syn) continue;
-                    const std::string& path = cand->impl_->sourcePath;
-                    if (path == ref) { found = cand; break; }
+                    if (cand->sourcePath_ == ref) { found = cand; break; }
                 }
                 if (!found)
                     for (auto& cand : syntaxes_) {
                         if (cand == syn) continue;
-                        const std::string& path = cand->impl_->sourcePath;
+                        const std::string& path = cand->sourcePath_;
                         if (fs::path(path).filename().string() == base && fs::path(path).parent_path().string() == pkgDir) { found = cand; break; }
                     }
                 if (!found)
                     for (auto& cand : syntaxes_) {
                         if (cand == syn) continue;
-                        if (fs::path(cand->impl_->sourcePath).filename().string() == base) { found = cand; break; }
+                        if (fs::path(cand->sourcePath_).filename().string() == base) { found = cand; break; }
                     }
                 if (!found) { ready = false; break; }
-                if (!found->impl_->resolved) { ready = false; break; }
+                if (!found->resolved_) { ready = false; break; }
                 parents.push_back(found);
             }
             if (!ready) continue;
-            // variables: the first parent's, overlaid by later parents, overlaid by this syntax's own
-            std::map<std::string, std::string> vars;
-            for (auto& parent : parents) for (auto& kv : parent->impl_->variables) vars[kv.first] = kv.second;
-            for (auto& kv : impl.variables) vars[kv.first] = kv.second;
-            std::map<std::string, std::shared_ptr<Context>> own = std::move(impl.contexts);
-            impl.contexts.clear();
-            for (auto& parent : parents) {
-                for (auto& kv : parent->impl_->contexts) {
-                    auto inherited = cloneContext(*kv.second, &impl);
-                    auto existing = impl.contexts.find(kv.first);
-                    if (existing == impl.contexts.end()) { impl.contexts[kv.first] = inherited; continue; }
-                    // two parents define it: later ones append after earlier ones
-                    existing->second->patterns.insert(existing->second->patterns.end(), inherited->patterns.begin(), inherited->patterns.end());
-                }
-            }
-            for (auto& kv : own) {
-                auto mine = kv.second;
-                mine->owner = &impl;
-                auto inherited = impl.contexts.find(kv.first);
-                if (inherited == impl.contexts.end() || (!mine->metaPrepend && !mine->metaAppend)) { impl.contexts[kv.first] = mine; continue; }
-                std::shared_ptr<Context> merged = inherited->second;
-                if (mine->hasMetaScope) { merged->metaScope = mine->metaScope; merged->hasMetaScope = true; }
-                if (mine->hasMetaContentScope) { merged->metaContentScope = mine->metaContentScope; merged->hasMetaContentScope = true; }
-                if (mine->metaPrepend) merged->patterns.insert(merged->patterns.begin(), mine->patterns.begin(), mine->patterns.end());
-                else merged->patterns.insert(merged->patterns.end(), mine->patterns.begin(), mine->patterns.end());
-            }
-            impl.variables = vars;
-            for (auto& kv : impl.contexts) reexpand(*kv.second, vars);
-            if (impl.baseScope.empty()) impl.baseScope = syn->scope_;
-            impl.resolved = true;
+            for (auto& parent : parents) syn->hasMain_ = syn->hasMain_ || parent->hasMain_;
+            syn->parents_ = std::move(parents);
+            syn->resolved_ = true;
             changed = true;
         }
         if (!changed) break;
     }
     // syntaxes that never resolved (a missing parent) are dropped
-    syntaxes_.erase(std::remove_if(syntaxes_.begin(), syntaxes_.end(), [](const std::shared_ptr<SublimeSyntax>& s) { return !s->impl_->resolved || !s->impl_->contexts.count("main"); }), syntaxes_.end());
+    syntaxes_.erase(std::remove_if(syntaxes_.begin(), syntaxes_.end(), [](const std::shared_ptr<SublimeSyntax>& s) { return !s->resolved_ || !s->hasMain_; }), syntaxes_.end());
+}
+
+void SublimeSyntax::inherit() const {
+    Impl& impl = *impl_;
+    // variables: the first parent's, overlaid by later parents, overlaid by this syntax's own
+    std::map<std::string, std::string> vars;
+    for (auto& parent : parents_) for (auto& kv : parent->impl()->variables) vars[kv.first] = kv.second;
+    for (auto& kv : impl.variables) vars[kv.first] = kv.second;
+    std::map<std::string, std::shared_ptr<Context>> own = std::move(impl.contexts);
+    impl.contexts.clear();
+    for (auto& parent : parents_) {
+        for (auto& kv : parent->impl()->contexts) {
+            auto inherited = cloneContext(*kv.second, &impl);
+            auto existing = impl.contexts.find(kv.first);
+            if (existing == impl.contexts.end()) { impl.contexts[kv.first] = inherited; continue; }
+            // two parents define it: later ones append after earlier ones
+            existing->second->patterns.insert(existing->second->patterns.end(), inherited->patterns.begin(), inherited->patterns.end());
+        }
+    }
+    for (auto& kv : own) {
+        auto mine = kv.second;
+        mine->owner = &impl;
+        auto inherited = impl.contexts.find(kv.first);
+        if (inherited == impl.contexts.end() || (!mine->metaPrepend && !mine->metaAppend)) { impl.contexts[kv.first] = mine; continue; }
+        std::shared_ptr<Context> merged = inherited->second;
+        if (mine->hasMetaScope) { merged->metaScope = mine->metaScope; merged->hasMetaScope = true; }
+        if (mine->hasMetaContentScope) { merged->metaContentScope = mine->metaContentScope; merged->hasMetaContentScope = true; }
+        if (mine->metaPrepend) merged->patterns.insert(merged->patterns.begin(), mine->patterns.begin(), mine->patterns.end());
+        else merged->patterns.insert(merged->patterns.end(), mine->patterns.begin(), mine->patterns.end());
+    }
+    impl.variables = vars;
+    for (auto& kv : impl.contexts) reexpand(*kv.second, vars);
 }

@@ -3,6 +3,7 @@
 #include "Renderer/FontAtlas.h"
 #include "Syntax/SyntaxHighlighter.h"
 #include "UI/StatusBar.h"
+#include "UI/Titlebar.h"
 #include <SDL2/SDL.h>
 #include <algorithm>
 #include <cctype>
@@ -37,7 +38,7 @@ std::string lowered(std::string s) {
 
 void Application::openGotoWithPrefix(const std::string& prefix) {
     recordJump();
-    goto_.active = true; goto_.query = prefix; goto_.selected = 0; goto_.items.clear();
+    goto_.active = true; goto_.query = prefix; goto_.cur = goto_.anc = goto_.query.size(); goto_.selected = 0; goto_.items.clear();
     updateGotoResults();
 }
 
@@ -121,14 +122,8 @@ void Application::unindentSelection() {
 }
 
 size_t Application::matchLengthAt(size_t pos) const {
-    if (!find_.regex) return find_.query.size();
-    try {
-        std::regex re(find_.query, find_.caseSensitive ? std::regex::ECMAScript : (std::regex::ECMAScript | std::regex::icase));
-        std::smatch m;
-        auto begin = textBuffer.begin() + static_cast<std::ptrdiff_t>(pos);
-        if (std::regex_search(begin, textBuffer.end(), m, re, std::regex_constants::match_continuous)) return static_cast<size_t>(m.length());
-    } catch (...) {}
-    return 0;
+    auto it = std::lower_bound(find_.matches.begin(), find_.matches.end(), pos);
+    return it != find_.matches.end() && *it == pos ? find_.lengths[static_cast<size_t>(it - find_.matches.begin())] : 0;
 }
 
 void Application::selectMatch(size_t pos) {
@@ -143,9 +138,9 @@ void Application::findNext() {
     findAllMatches();
     if (find_.matches.empty() || selections_.empty()) return;
     auto& sel = selections_[0];
-    size_t from = sel.hasSelection() ? sel.max() : sel.cursor + 1;
+    size_t from = sel.hasSelection() ? sel.max() : sel.cursor;
     size_t idx = 0;
-    while (idx < find_.matches.size() && find_.matches[idx] < from) ++idx;
+    while (idx < find_.matches.size() && (find_.matches[idx] < from || (find_.matches[idx] == from && !find_.lengths[idx]))) ++idx;
     if (idx == find_.matches.size()) idx = 0;
     find_.currentMatch = idx;
     selectMatch(find_.matches[idx]);
@@ -224,6 +219,32 @@ void Application::expandSelectionToWord() {
     ensureCursorVisible();
 }
 
+// Grows each selection to the run of non-blank lines around it.
+void Application::expandSelectionToParagraph() {
+    for (auto& sel : selections_) {
+        auto blank = [&](size_t line) { size_t s = lineStartForLine(line); return isBlank(textBuffer, s, lineEnd(s)); };
+        size_t first = lineOfPos(sel.min()), last = lineOfPos(sel.max()), total = totalLines();
+        if (sel.hasSelection() && last > first && lineStartForLine(last) == sel.max()) --last;
+        if (blank(first) && first == last) continue;
+        while (first > 0 && !blank(first - 1)) --first;
+        while (last + 1 < total && !blank(last + 1)) ++last;
+        sel.anchor = lineStartForLine(first);
+        sel.cursor = std::min(textBuffer.size(), lineEnd(lineStartForLine(last)) + 1);
+    }
+    ensureCursorVisible();
+}
+
+void Application::expandSelectionToPreviousLine() {
+    for (auto& sel : selections_) {
+        size_t a = sel.min(), b = sel.max();
+        const bool wholeLines = sel.hasSelection() && a == lineStart(a) && (b == textBuffer.size() || textBuffer[b - 1] == '\n');
+        if (!wholeLines) { b = std::min(textBuffer.size(), lineEnd(b) + 1); a = lineStart(a); }
+        else if (a > 0) a = lineStart(a - 1);
+        sel.anchor = b; sel.cursor = a;
+    }
+    ensureCursorVisible();
+}
+
 void Application::expandSelectionToBrackets() {
     if (selections_.empty()) return;
     auto& sel = selections_[0];
@@ -248,6 +269,34 @@ void Application::expandSelectionToBrackets() {
     }
 }
 
+// The lines indented under a line, together with that line and the one that closes them. Again takes the next block out.
+void Application::expandSelectionToBlock() {
+    const size_t none = std::string::npos, total = totalLines();
+    auto indentOf = [&](size_t line) {
+        const size_t s = lineStartForLine(line), e = lineEnd(s);
+        size_t w = 0;
+        while (s + w < e && (textBuffer[s + w] == ' ' || textBuffer[s + w] == '\t')) ++w;
+        return isBlank(textBuffer, s, e) ? none : w;
+    };
+    for (SelRange& sel : selections_) {
+        const size_t first = lineOfPos(sel.min()), last = lineOfPos(sel.max());
+        size_t level = none;
+        for (size_t line = first; line <= last; ++line) level = std::min(level, indentOf(line));
+        if (level == none || level == 0) continue;
+        size_t head = first, tail = last;
+        while (head > 0) { const size_t w = indentOf(--head); if (w != none && w < level) break; }
+        const size_t outer = indentOf(head);
+        if (outer == none || outer >= level) continue;
+        while (tail + 1 < total) { const size_t w = indentOf(tail + 1); if (w != none && w <= outer) break; ++tail; }
+        if (tail + 1 < total && indentOf(tail + 1) == outer) {
+            const size_t s = lineStartForLine(tail + 1) + outer;
+            if (textBuffer[s] == '}' || textBuffer[s] == ')' || textBuffer[s] == ']' || textBuffer.compare(s, 3, "end") == 0) ++tail;
+        }
+        while (tail > last && indentOf(tail) == none) --tail;
+        sel = SelRange(lineStartForLine(head), lineEnd(lineStartForLine(tail)));
+    }
+    ensureCursorVisible();
+}
 void Application::expandSelectionToIndentation() {
     if (selections_.empty()) return;
     auto& sel = selections_[0];
@@ -318,19 +367,23 @@ void Application::toggleStatusBar() {
 }
 
 void Application::toggleDistractionFree() {
+    int ww = 0, wh = 0;
     if (!distractionFree_) {
         dfSavedSidebar_ = sidebarVisible_; dfSavedMinimap_ = minimapVisible_;
-        dfSavedTabs_ = tabsVisible_; dfSavedStatus_ = statusBarVisible_; dfSavedFullscreen_ = fullscreen_;
+        dfSavedTabs_ = tabsVisible_; dfSavedStatus_ = statusBarVisible_; dfSavedFullscreen_ = fullscreen_; dfSavedWrap_ = wordWrap_;
         sidebarVisible_ = false; minimapVisible_ = false;
         if (tabsVisible_) toggleTabs();
         if (statusBarVisible_) toggleStatusBar();
         if (!fullscreen_) toggleFullscreen();
-        distractionFree_ = true;
+        distractionFree_ = wordWrap_ = true;
+        SDL_GetWindowSize(window_, &ww, &wh); titlebar_->setShown(false, ww);
     } else {
         sidebarVisible_ = dfSavedSidebar_; minimapVisible_ = dfSavedMinimap_;
         if (tabsVisible_ != dfSavedTabs_) toggleTabs();
         if (statusBarVisible_ != dfSavedStatus_) toggleStatusBar();
         if (fullscreen_ != dfSavedFullscreen_) toggleFullscreen();
+        wordWrap_ = dfSavedWrap_;
+        SDL_GetWindowSize(window_, &ww, &wh); titlebar_->setShown(true, ww);
         distractionFree_ = false;
     }
 }
@@ -349,10 +402,8 @@ void Application::openSyntaxPicker() {
 void Application::openIndentationPicker() {
     int ww = 0, wh = 0;
     SDL_GetWindowSize(window_, &ww, &wh);
-    std::string label = useTabs_ ? ("Tab Size: " + std::to_string(tabSize_)) : ("Spaces: " + std::to_string(tabSize_));
-    float indentW = fontAtlas().measureText(label), synW = fontAtlas().measureText(syntax_->languageName());
     statusPopup_ = StatusPopup::Indent;
-    popupX_ = static_cast<float>(ww) - indentW - synW - 32.f - 12.f;
+    popupX_ = std::max(0.f, std::min(statusbar_->indentLabelX(), static_cast<float>(ww) - 242.f));
     popupY_ = static_cast<float>(wh) - statusbar_->height() - 8 * 24.f - 4.f;
     popupSelected_ = 0; popupScroll_ = 0;
 }

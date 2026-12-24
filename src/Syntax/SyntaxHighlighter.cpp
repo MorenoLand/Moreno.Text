@@ -5,6 +5,7 @@
 #include "api.h"
 #include <cctype>
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -19,6 +20,7 @@ SyntaxHighlighter::~SyntaxHighlighter() {
         parseStop_ = true;
         parseRequested_ = false;
     }
+    ++latestGeneration_;
     parseCv_.notify_one();
     if (parseWorker_.joinable()) parseWorker_.join();
     if (tree_) ts_tree_delete((TSTree*)tree_);
@@ -87,18 +89,18 @@ int SyntaxHighlighter::classifyScope(const std::string& scope) {
 }
 
 std::string SyntaxHighlighter::scopeNameAt(size_t pos) const {
-    std::shared_ptr<const std::vector<ScopeSpan>> spans;
-    { std::lock_guard<std::mutex> lock(tokenMutex_); spans = scopeSpans_; }
-    if (!sublime_ || !spans || spans->empty()) return {};
-    auto it = std::upper_bound(spans->begin(), spans->end(), pos, [](size_t p, const ScopeSpan& s) { return p < s.start; });
-    if (it == spans->begin()) return {};
+    std::shared_ptr<const std::vector<SyntaxToken>> tokens;
+    { std::lock_guard<std::mutex> lock(tokenMutex_); tokens = treeTokens_; }
+    if (!sublime_ || !tokens || tokens->empty()) return {};
+    auto it = std::upper_bound(tokens->begin(), tokens->end(), pos, [](size_t p, const SyntaxToken& s) { return p < s.start; });
+    if (it == tokens->begin()) return {};
     --it;
-    return pos < it->start + it->length ? it->scope : std::string();
+    return pos < it->start + it->length ? ScopeTable::name(it->detail) : std::string();
 }
 
 void SyntaxHighlighter::setSublimeSyntax(std::shared_ptr<SublimeSyntax> syntax) {
     keywords_.clear(); builtins_.clear(); types_.clear();
-    { std::lock_guard<std::mutex> lock(tokenMutex_); treeTokens_ = std::make_shared<const std::vector<SyntaxToken>>(); }
+    clearTokens();
     language_ = nullptr;
     pluginSyntaxMode_ = PluginSyntaxMode::None;
     useLocalColors_ = false;
@@ -109,7 +111,7 @@ void SyntaxHighlighter::setSublimeSyntax(std::shared_ptr<SublimeSyntax> syntax) 
 void SyntaxHighlighter::setLanguage(const std::string& ext) {
     sublime_.reset();
     keywords_.clear(); builtins_.clear(); types_.clear();
-    { std::lock_guard<std::mutex> lock(tokenMutex_); treeTokens_ = std::make_shared<const std::vector<SyntaxToken>>(); }
+    clearTokens();
     language_ = nullptr;
     pluginSyntaxMode_ = PluginSyntaxMode::None;
     useLocalColors_ = false;
@@ -202,7 +204,7 @@ void SyntaxHighlighter::setLanguageByName(const std::string& name) {
     }
     sublime_.reset();
     keywords_.clear(); builtins_.clear(); types_.clear();
-    { std::lock_guard<std::mutex> lock(tokenMutex_); treeTokens_ = std::make_shared<const std::vector<SyntaxToken>>(); }
+    clearTokens();
     language_ = nullptr;
     pluginSyntaxMode_ = PluginSyntaxMode::None;
     useLocalColors_ = false;
@@ -348,7 +350,7 @@ void loadPluginColorSchemeFile(const std::string& colorSchemePath, SyntaxColor c
 void SyntaxHighlighter::setPluginSyntax(const std::string& syntaxPath, const std::string& colorSchemePath) {
     sublime_.reset();
     keywords_.clear(); builtins_.clear(); types_.clear();
-    { std::lock_guard<std::mutex> lock(tokenMutex_); treeTokens_ = std::make_shared<const std::vector<SyntaxToken>>(); }
+    clearTokens();
     language_ = nullptr;
     pluginSyntaxMode_ = PluginSyntaxMode::None;
     useLocalColors_ = false;
@@ -638,7 +640,88 @@ void SyntaxHighlighter::ensureParseWorker() {
     if (!parseWorker_.joinable()) parseWorker_ = std::thread(&SyntaxHighlighter::parseWorkerLoop, this);
 }
 
+namespace {
+
+using TokenList = std::shared_ptr<const std::vector<SyntaxToken>>;
+
+// The tokens of recently shown files, so going back to one shows its colors at once.
+struct TokenMemory {
+    struct Entry { const void* syntax; size_t size, hash; TokenList tokens; };
+    static constexpr size_t kMaxTokens = 2u << 20;
+    std::mutex mutex;
+    std::vector<Entry> entries;   // the last used one is at the end
+
+    static size_t hashOf(const std::string& text) { return std::hash<std::string>()(text); }
+
+    TokenList find(const void* syntax, const std::string& text) {
+        std::lock_guard<std::mutex> lock(mutex);
+        size_t hash = 0;
+        for (size_t i = entries.size(); i-- > 0;) {
+            if (entries[i].syntax != syntax || entries[i].size != text.size()) continue;
+            if (hash == 0) hash = hashOf(text);
+            if (entries[i].hash != hash) continue;
+            std::rotate(entries.begin() + static_cast<std::ptrdiff_t>(i), entries.begin() + static_cast<std::ptrdiff_t>(i) + 1, entries.end());
+            return entries.back().tokens;
+        }
+        return nullptr;
+    }
+
+    void keep(const void* syntax, const std::string& text, const TokenList& tokens) {
+        if (tokens->empty() || tokens->size() > kMaxTokens) return;
+        const size_t hash = hashOf(text);
+        std::lock_guard<std::mutex> lock(mutex);
+        entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const Entry& e) { return e.syntax == syntax && e.size == text.size() && e.hash == hash; }), entries.end());
+        entries.push_back({syntax, text.size(), hash, tokens});
+        size_t total = 0;
+        for (const Entry& e : entries) total += e.tokens->size();
+        while (entries.size() > 32 || total > kMaxTokens) { total -= entries.front().tokens->size(); entries.erase(entries.begin()); }
+    }
+};
+TokenMemory& tokenMemory() { static TokenMemory memory; return memory; }
+
+struct KnownScope { int cls, detail; };
+
+std::vector<SyntaxToken> tokensFromSpans(const std::vector<ScopeSpan>& spans, std::unordered_map<std::string, KnownScope>& known) {
+    std::vector<SyntaxToken> tokens;
+    tokens.reserve(spans.size());
+    for (const ScopeSpan& span : spans) {
+        auto it = known.find(span.scope);
+        if (it == known.end()) it = known.emplace(span.scope, KnownScope{SyntaxHighlighter::classifyScope(span.scope), ScopeTable::intern(span.scope)}).first;
+        if (!tokens.empty() && tokens.back().detail == it->second.detail && tokens.back().start + tokens.back().length == span.start) tokens.back().length += span.length;
+        else tokens.push_back({span.start, span.length, it->second.cls, it->second.detail});
+    }
+    return tokens;
+}
+
+}  // namespace
+
+void SyntaxHighlighter::clearTokens() {
+    std::lock_guard<std::mutex> lock(tokenMutex_);
+    ++latestGeneration_;   // whatever is still being worked out no longer applies
+    treeTokens_ = std::make_shared<const std::vector<SyntaxToken>>();
+}
+
+// Shows new tokens unless the text has changed again. Those of an unfinished run reach only as far as `end`; past it the
+// ones shown before stay.
+bool SyntaxHighlighter::showTokens(uint64_t generation, std::vector<SyntaxToken> tokens, size_t end) {
+    std::lock_guard<std::mutex> lock(tokenMutex_);
+    if (generation != latestGeneration_.load()) return false;
+    if (end != std::string::npos && treeTokens_) {
+        auto it = std::lower_bound(treeTokens_->begin(), treeTokens_->end(), end, [](const SyntaxToken& tok, size_t pos) { return tok.start + tok.length <= pos; });
+        for (; it != treeTokens_->end(); ++it) {
+            const size_t start = std::max(it->start, end);
+            tokens.push_back({start, it->start + it->length - start, it->scope, it->detail});
+        }
+    }
+    treeTokens_ = std::make_shared<const std::vector<SyntaxToken>>(std::move(tokens));
+    shownGeneration_ = generation;
+    tokensShown_.notify_all();
+    return true;
+}
+
 void SyntaxHighlighter::parseWorkerLoop() {
+    constexpr size_t kFirstPart = 4096;   // about a screen of text
+    std::unordered_map<std::string, KnownScope> known;
     for (;;) {
         std::string text;
         const void* language = nullptr;
@@ -655,32 +738,41 @@ void SyntaxHighlighter::parseWorkerLoop() {
             parseRequested_ = false;
         }
         std::vector<SyntaxToken> tokens;
-        std::shared_ptr<const std::vector<ScopeSpan>> spansOut;
         if (sublime) {
-            auto allSpans = std::make_shared<std::vector<ScopeSpan>>(sublime->tokenize(text, &SyntaxLibrary::shared()));
-            if (text.size() < 4u * 1024u * 1024u) spansOut = allSpans;
-            for (const ScopeSpan& span : *allSpans) {
-                int cls = classifyScope(span.scope);
-                int detail = ScopeTable::intern(span.scope);
-                if (!tokens.empty() && tokens.back().detail == detail && tokens.back().start + tokens.back().length == span.start) tokens.back().length += span.length;
-                else tokens.push_back({span.start, span.length, cls, detail});
-            }
+            // the first screen is shown as soon as it is ready, then more as it comes
+            size_t showAt = kFirstPart;
+            const auto spans = sublime->tokenize(text, &SyntaxLibrary::shared(), [&](const std::vector<ScopeSpan>& soFar, size_t end) {
+                if (generation != latestGeneration_.load()) return false;
+                if (end < showAt || end >= text.size()) return true;
+                showAt = end + end / 2;
+                return showTokens(generation, tokensFromSpans(soFar, known), end);
+            });
+            if (generation != latestGeneration_.load()) continue;
+            tokens = tokensFromSpans(spans, known);
         } else if (language && language == (const void*)tree_sitter_markdown()) tokens = markdownTokens(text);
         else tokens = parseTreeTokens(text, language);
-        auto parsed = std::make_shared<const std::vector<SyntaxToken>>(std::move(tokens));
-        if (generation == latestGeneration_.load()) {
-            std::lock_guard<std::mutex> lock(tokenMutex_);
-            treeTokens_ = std::move(parsed);
-            scopeSpans_ = std::move(spansOut);
-        }
+        if (!showTokens(generation, std::move(tokens), std::string::npos)) continue;
+        TokenList shown;
+        { std::lock_guard<std::mutex> lock(tokenMutex_); if (generation == latestGeneration_.load()) shown = treeTokens_; }
+        if (shown) tokenMemory().keep(sublime ? static_cast<const void*>(sublime.get()) : language, text, shown);
     }
 }
 
 void SyntaxHighlighter::parse(const std::string& text) {
-    if (!language_ && !sublime_) {
+    if (!language_ && !sublime_) { clearTokens(); return; }
+    uint64_t generation = 0;
+    bool nothingShown = false;
+    {
         std::lock_guard<std::mutex> lock(tokenMutex_);
-        treeTokens_ = std::make_shared<const std::vector<SyntaxToken>>();
-        return;
+        generation = ++latestGeneration_;
+        nothingShown = !treeTokens_ || treeTokens_->empty();
+    }
+    if (nothingShown) {   // a file just shown: its colors may still be known from the last time
+        if (auto tokens = tokenMemory().find(sublime_ ? static_cast<const void*>(sublime_.get()) : language_, text)) {
+            std::lock_guard<std::mutex> lock(tokenMutex_);
+            treeTokens_ = std::move(tokens);
+            return;
+        }
     }
     ensureParseWorker();
     {
@@ -688,11 +780,14 @@ void SyntaxHighlighter::parse(const std::string& text) {
         pendingText_ = text;
         pendingLanguage_ = language_;
         pendingSublime_ = sublime_;
-        pendingGeneration_++;
-        latestGeneration_.store(pendingGeneration_);
+        pendingGeneration_ = generation;
         parseRequested_ = true;
     }
     parseCv_.notify_one();
+    if (nothingShown && !text.empty()) {   // a moment is enough for the first screen, so it never appears without its colors
+        std::unique_lock<std::mutex> lock(tokenMutex_);
+        tokensShown_.wait_for(lock, std::chrono::milliseconds(40), [&] { return shownGeneration_ == generation; });
+    }
 }
 
 void SyntaxHighlighter::setupJS() {
@@ -1053,6 +1148,18 @@ std::vector<SyntaxToken> SyntaxHighlighter::highlightPluginLine(std::string_view
 }
 
 void SyntaxHighlighter::notifyEdit(size_t startByte, size_t oldEndByte, size_t newEndByte, size_t startRow, size_t startCol, size_t oldEndRow, size_t oldEndCol, size_t newEndRow, size_t newEndCol) {
-    (void)startByte; (void)oldEndByte; (void)newEndByte;
     (void)startRow; (void)startCol; (void)oldEndRow; (void)oldEndCol; (void)newEndRow; (void)newEndCol;
+    // Move the colors along with the text, so they stay on their words until the new ones are ready.
+    std::lock_guard<std::mutex> lock(tokenMutex_);
+    ++latestGeneration_;
+    if (!treeTokens_ || treeTokens_->empty() || treeTokens_->size() > 400000) return;
+    auto moved = std::make_shared<std::vector<SyntaxToken>>();
+    moved->reserve(treeTokens_->size() + 1);
+    const auto place = [&](size_t pos) { return pos >= oldEndByte ? pos - oldEndByte + newEndByte : std::min(pos, newEndByte); };
+    for (const SyntaxToken& tok : *treeTokens_) {
+        const size_t end = tok.start + tok.length;
+        const size_t start = tok.start < startByte ? tok.start : place(tok.start), stop = end < startByte ? end : place(end);
+        if (stop > start) moved->push_back({start, stop - start, tok.scope, tok.detail});
+    }
+    treeTokens_ = std::move(moved);
 }

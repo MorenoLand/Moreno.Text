@@ -5,6 +5,7 @@
 #include "Renderer/GLRenderer.h"
 #include "Theme/UiTheme.h"
 #include "UI/LineEdit.h"
+#include "UI/Shapes.h"
 #include "UI/Titlebar.h"
 #include <GL/glew.h>
 #include <SDL2/SDL.h>
@@ -117,7 +118,7 @@ void Application::drawDialogs(float ww, float wh) {
     UiTheme::ChromeScope chrome;
     auto& ui = UiTheme::instance();
     const float top = titlebar_->height();
-    FontAtlas& font = fontAtlas();
+    FontAtlas& font = uiFontAtlas();
     std::vector<float> v;
     auto rect = [&](float x0, float y0, float x1, float y1, ThemeColor c, float a) {
         v.insert(v.end(), {x0,y0,0,0,c.r,c.g,c.b,a, x0,y1,0,0,c.r,c.g,c.b,a, x1,y1,0,0,c.r,c.g,c.b,a, x0,y0,0,0,c.r,c.g,c.b,a, x1,y1,0,0,c.r,c.g,c.b,a, x1,y0,0,0,c.r,c.g,c.b,a});
@@ -132,22 +133,9 @@ void Application::drawDialogs(float ww, float wh) {
         glBindVertexArray(0); GLRenderer::setDrawMode(0);
         v.clear();
     };
-    // Rounded corners the way the tabs do them: one-pixel rows that step in near the corner.
-    auto roundRect = [&](float x0, float y0, float x1, float y1, float radius, ThemeColor c, float a, bool top = true, bool bottom = true) {
-        radius = std::min(radius, std::min(x1 - x0, y1 - y0) * 0.5f);
-        int rows = static_cast<int>(radius);
-        for (int i = 0; i < rows; ++i) {
-            float dy = radius - (static_cast<float>(i) + 0.5f);
-            float inset = radius - std::sqrt(std::max(0.f, radius * radius - dy * dy));
-            rect(top ? x0 + inset : x0, y0 + i, top ? x1 - inset : x1, y0 + i + 1.f, c, a);
-            rect(bottom ? x0 + inset : x0, y1 - i - 1.f, bottom ? x1 - inset : x1, y1 - i, c, a);
-        }
-        rect(x0, y0 + rows, x1, y1 - rows, c, a);
-    };
-    auto frame = [&](const Rect& r, ThemeColor fill, ThemeColor edge, float radius = 5.f) {
-        roundRect(r.x, r.y, r.x + r.w, r.y + r.h, radius, edge, 1.f);
-        roundRect(r.x + 1.f, r.y + 1.f, r.x + r.w - 1.f, r.y + r.h - 1.f, std::max(0.f, radius - 1.f), fill, 1.f);
-    };
+    auto roundRect = [&](float x0, float y0, float x1, float y1, float radius, ThemeColor c, float a, bool top = true, bool bottom = true) { Shapes::roundRect(v, x0, y0, x1, y1, top ? radius : 0.f, bottom ? radius : 0.f, c, a); };
+    auto frame = [&](const Rect& r, ThemeColor fill, ThemeColor edge, float radius = 5.f) { Shapes::panel(v, r.x, r.y, r.x + r.w, r.y + r.h, radius, fill, edge, radius > 6.f); };
+    rect(0.f, top, ww, wh, ThemeColor{0.f, 0.f, 0.f, 1.f}, 0.35f);
     auto drawLogo = [&](float x, float y, float size, GLuint texture = 0) {
         if (!texture) texture = titlebar_->iconTexture();
         if (!texture) return;
@@ -158,9 +146,8 @@ void Application::drawDialogs(float ww, float wh) {
         glBindTexture(GL_TEXTURE_2D, texture); glDrawArrays(GL_TRIANGLES, 0, 6); glBindVertexArray(0);
         GLRenderer::setDrawMode(0);
     };
-    const ThemeColor panelBg = ui.m(0.15f, 0.15f, 0.18f), panelEdge = ui.m(0.30f, 0.30f, 0.35f), titleBg = ui.m(0.11f, 0.11f, 0.13f);
-    const ThemeColor fieldBg = ui.m(0.10f, 0.10f, 0.12f), button = ui.m(0.24f, 0.28f, 0.34f), buttonHot = ui.m(0.31f, 0.36f, 0.45f);
-    const ThemeColor textColor = ui.m(0.86f, 0.86f, 0.89f), dim = ui.m(0.55f, 0.55f, 0.60f), accent = ui.m(0.34f, 0.56f, 0.90f);
+    const ThemeColor panelBg = ui.surface(), panelEdge = ui.edge(), titleBg = ui.sideBar, fieldBg = ui.field(), button = ui.button(), buttonHot = ui.buttonHot();
+    const ThemeColor textColor{0.88f, 0.89f, 0.91f, 1.f}, dim{0.60f, 0.62f, 0.65f, 1.f}, accent = ui.accent();   // the grays are mapped to the theme when the text is drawn
     auto label = [&](const std::string& s, float x, float y, ThemeColor c) { font.drawText(s, x, y, c.r, c.g, c.b, 1.f); };
     auto centered = [&](const std::string& s, const Rect& r, ThemeColor c) {
         font.drawText(s, r.x + (r.w - font.measureText(s)) * 0.5f, r.y + (r.h - font.lineHeight()) * 0.5f, c.r, c.g, c.b, 1.f);
@@ -175,7 +162,8 @@ void Application::drawDialogs(float ww, float wh) {
         flush();
         drawLogo(p.x + 12.f, p.y + 9.f, 18.f);
         label("About Moreno Text", p.x + 38.f, p.y + (36.f - font.lineHeight()) * 0.5f, textColor);
-        centered("\xc3\x97", close, textColor);
+        Shapes::cross(v, close.x + close.w * 0.5f, close.y + close.h * 0.5f, 4.6f, ui.label());
+        flush();
         drawLogo(p.x + (p.w - 72.f) * 0.5f, p.y + 50.f, 72.f, aboutLogoTexture());
         auto middle = [&](const std::string& s, float y, ThemeColor c, float scale) {
             float w = font.measureText(s) * scale;
@@ -206,17 +194,17 @@ void Application::drawDialogs(float ww, float wh) {
     assocScroll_ = std::clamp(assocScroll_, 0, maxScroll);
     for (int i = 0; i < l.visibleRows && assocScroll_ + i < total; ++i) {
         float ry = l.list.y + i * l.rowH;
-        if (assocScroll_ + i == assocHoverRow_) rect(l.list.x + 1.f, ry, l.list.x + l.list.w - 1.f, ry + l.rowH, ui.m(0.20f, 0.24f, 0.34f), 1.f);
+        if (assocScroll_ + i == assocHoverRow_) Shapes::roundRect(v, l.list.x + 4.f, ry, l.list.x + l.list.w - 4.f, ry + l.rowH, 4.f, ui.selected());
         bool on = assocEntries_[assocScroll_ + i].checked;
         float bx = l.list.x + 10.f, by = ry + 4.f;
-        rect(bx, by, bx + 14.f, by + 14.f, on ? accent : ui.m(0.50f, 0.50f, 0.56f), 1.f);
-        rect(bx + 1.f, by + 1.f, bx + 13.f, by + 13.f, on ? accent : fieldBg, 1.f);
-        if (on) rect(bx + 4.f, by + 4.f, bx + 10.f, by + 10.f, ui.m(0.95f, 0.95f, 0.98f), 1.f);
+        Shapes::roundRect(v, bx, by, bx + 14.f, by + 14.f, 3.f, on ? accent : ui.dim());
+        if (!on) Shapes::roundRect(v, bx + 1.f, by + 1.f, bx + 13.f, by + 13.f, 2.f, fieldBg);
+        else { Shapes::line(v, {bx + 3.5f, by + 7.f}, {bx + 6.f, by + 9.8f}, 1.6f, ThemeColor{1.f, 1.f, 1.f, 1.f}); Shapes::line(v, {bx + 6.f, by + 9.8f}, {bx + 10.8f, by + 4.4f}, 1.6f, ThemeColor{1.f, 1.f, 1.f, 1.f}); }
     }
     if (maxScroll > 0) {
         float track = l.list.h - 4.f, thumb = std::max(24.f, track * l.visibleRows / total);
         float ty = l.list.y + 2.f + (track - thumb) * assocScroll_ / maxScroll;
-        rect(l.list.x + l.list.w - 8.f, ty, l.list.x + l.list.w - 3.f, ty + thumb, ui.m(0.37f, 0.37f, 0.40f), 1.f);
+        Shapes::roundRect(v, l.list.x + l.list.w - 7.f, ty, l.list.x + l.list.w - 3.f, ty + thumb, 2.f, ui.scrollThumb());
     }
     for (int b = 0; b < BtnTitleClose; ++b) {
         const Rect& r = l.buttons[b];
@@ -239,11 +227,12 @@ void Application::drawDialogs(float ww, float wh) {
 
     drawLogo(l.panel.x + 12.f, l.panel.y + 9.f, 18.f);
     label("File Associations", l.panel.x + 38.f, l.panel.y + (36.f - font.lineHeight()) * 0.5f, textColor);
-    centered("\xc3\x97", tc, textColor);
+    Shapes::cross(v, tc.x + tc.w * 0.5f, tc.y + tc.h * 0.5f, 4.6f, ui.label());
+    flush();
     label(fitLine(font, "Tick the types Moreno Text should open. Untick to release them.", l.panel.w - 32.f), l.panel.x + 16.f, l.panel.y + 46.f, dim);
     for (int i = 0; i < l.visibleRows && assocScroll_ + i < total; ++i) {
         const auto& entry = assocEntries_[assocScroll_ + i];
-        float ry = l.list.y + i * l.rowH + 3.f;
+        float ry = l.list.y + i * l.rowH + (l.rowH - font.lineHeight()) * 0.5f;
         label("." + entry.ext, l.list.x + 34.f, ry, textColor);
         bool mine = entry.opensWith == "Moreno Text";
         label(entry.opensWith, l.list.x + l.list.w * 0.46f, ry, mine ? accent : dim);
@@ -251,14 +240,14 @@ void Application::drawDialogs(float ww, float wh) {
     centered("Select All", l.buttons[BtnSelectAll], textColor);
     centered("Clear", l.buttons[BtnClear], textColor);
     centered("Add", l.buttons[BtnAdd], textColor);
-    label("Add types:", l.addField.x - 8.f - font.measureText("Add types:"), l.addField.y + 4.f, dim);
+    label("Add types:", l.addField.x - 8.f - font.measureText("Add types:"), l.addField.y + (l.addField.h - font.lineHeight()) * 0.5f, dim);
     centered("Windows Default Apps...", l.buttons[BtnSettings], textColor);
     centered("Apply", l.buttons[BtnApply], textColor);
     centered("Close", l.buttons[BtnClose], textColor);
     {
         glEnable(GL_SCISSOR_TEST);
         GLRenderer::scissor(static_cast<int>(l.addField.x + 2.f), static_cast<int>(wh - (l.addField.y + l.addField.h)), static_cast<int>(l.addField.w - 4.f), static_cast<int>(l.addField.h));
-        label(assocAdd_, l.addField.x + 6.f, l.addField.y + 4.f, textColor);
+        label(assocAdd_, l.addField.x + 6.f, l.addField.y + (l.addField.h - font.lineHeight()) * 0.5f, textColor);
         glDisable(GL_SCISSOR_TEST);
     }
     float sy = l.status.y;
@@ -341,7 +330,7 @@ bool Application::handleDialogEvent(const SDL_Event& e) {
         else if (b == BtnApply) assocStatus_ = FileAssociations::apply(assocEntries_);
         else if (l.addField.contains(mx, my)) {
             float x0 = l.addField.x + 6.f;
-            size_t pos = LineEdit::offsetAtX(assocAdd_, mx - x0, [&](const std::string& s) { return fontAtlas().measureText(s); });
+            size_t pos = LineEdit::offsetAtX(assocAdd_, mx - x0, [&](const std::string& s) { return uiFontAtlas().measureText(s); });
             if (e.button.clicks >= 2) LineEdit::selectWordAt(assocAdd_, pos, assocAddCur_, assocAddAnc_);
             else { assocAddCur_ = pos; if (!(SDL_GetModState() & KMOD_SHIFT)) assocAddAnc_ = pos; }
         } else if (int r = rowAt(mx, my); r >= 0) assocEntries_[r].checked = !assocEntries_[r].checked;

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <filesystem>
 #include FT_SYNTHESIS_H
+#include FT_OUTLINE_H
 
 extern GLuint gl_shaderProgram();
 extern GLuint gl_vao();
@@ -30,6 +31,7 @@ static void appendGlyphQuad(std::vector<float>& verts,
 bool FontAtlas::init(const std::string& fontPath, int fontSize, float backingScale, bool bold) {
     backingScale_ = std::max(1.f, backingScale);
     bold_ = bold;
+    fontPath_ = fontPath; fontSize_ = fontSize;
     int rasterSize = std::max(1, static_cast<int>(std::lround(fontSize * backingScale_)));
     if (FT_Init_FreeType(&ftLib_)) { fprintf(stderr, "FT_Init_FreeType failed\n"); return false; }
     if (FT_New_Face(ftLib_, fontPath.c_str(), 0, &ftFace_)) { fprintf(stderr, "Failed to load font: %s\n", fontPath.c_str()); return false; }
@@ -38,6 +40,13 @@ bool FontAtlas::init(const std::string& fontPath, int fontSize, float backingSca
     lineHeight_ = static_cast<float>(ftFace_->size->metrics.height >> 6) / backingScale_;
     ascent_ = static_cast<float>(ftFace_->size->metrics.ascender >> 6) / backingScale_;
     descent_ = static_cast<float>(ftFace_->size->metrics.descender >> 6) / backingScale_;
+    if (proportional_) {   // the face's own ascent leaves a wide gap above the capitals; rows are laid out on the cap height instead
+        FT_Load_Char(ftFace_, 'H', FT_LOAD_DEFAULT);
+        float cap = static_cast<float>(ftFace_->glyph->metrics.horiBearingY >> 6) / backingScale_;
+        lineHeight_ = std::round(fontSize * 1.2f);
+        ascent_ = std::floor((lineHeight_ + cap) * 0.5f);   // capitals sit in the middle of the line, so centering a line centers its text
+        descent_ = ascent_ - lineHeight_;
+    }
     atlasData_.resize(atlasW_ * atlasH_ * 4, 0);
     for (uint32_t c = 32; c < 127; ++c) loadGlyph(c);
     if (!uploadAtlas()) return false;
@@ -78,15 +87,21 @@ bool FontAtlas::packGlyph(int w, int h, int& outX, int& outY) {
     return true;
 }
 
-void FontAtlas::loadGlyph(uint32_t cp) {
-    if (glyphs_.count(cp)) return;
+void FontAtlas::loadGlyph(uint32_t cp, uint32_t phase) {
+    const uint32_t key = cp | (phase << 24);
+    if (glyphs_.count(key)) return;
     FT_Face face = ftFace_;
     if (fallbackFace_ && FT_Get_Char_Index(ftFace_, cp) == 0 && FT_Get_Char_Index(fallbackFace_, cp) != 0) face = fallbackFace_;
-    if (FT_Load_Char(face, cp, FT_LOAD_RENDER | FT_LOAD_COLOR) &&
+    bool outline = proportional_ && face == ftFace_ && !FT_Load_Char(face, cp, FT_LOAD_TARGET_LIGHT) && face->glyph->format == FT_GLYPH_FORMAT_OUTLINE;
+    if (outline) {
+        FT_Outline_Translate(&face->glyph->outline, static_cast<FT_Pos>(phase * 64 / kPhases), 0);
+        outline = !FT_Render_Glyph(face->glyph, FT_RENDER_MODE_NORMAL);
+    }
+    if (!outline && FT_Load_Char(face, cp, FT_LOAD_RENDER | FT_LOAD_COLOR) &&
         FT_Load_Char(face, cp, FT_LOAD_RENDER)) {
         AtlasGlyph blank{};
         blank.advance = glyphs_.count(' ') ? glyphs_[' '].advance : 8.f;
-        glyphs_[cp] = blank;
+        glyphs_[key] = blank;
         measureCache_.clear();
         return;
     }
@@ -100,10 +115,10 @@ void FontAtlas::loadGlyph(uint32_t cp) {
     g.height = static_cast<float>(h) / backingScale_;
     g.bearingX = static_cast<float>(face->glyph->bitmap_left) / backingScale_;
     g.bearingY = static_cast<float>(face->glyph->bitmap_top) / backingScale_;
-    g.advance = static_cast<float>(face->glyph->advance.x >> 6) / backingScale_;
+    g.advance = (outline ? static_cast<float>(face->glyph->linearHoriAdvance) / 65536.f : static_cast<float>(face->glyph->advance.x >> 6)) / backingScale_;
     if (w == 0 || h == 0) {
         g.u0 = g.v0 = g.u1 = g.v1 = 0;
-        glyphs_[cp] = g;
+        glyphs_[key] = g;
         measureCache_.clear();
         return;
     }
@@ -139,8 +154,8 @@ void FontAtlas::loadGlyph(uint32_t cp) {
     g.v0 = py * ih;
     g.u1 = (px + w) * iw;
     g.v1 = (py + h) * ih;
-    glyphs_[cp] = g;
-    measureCache_.clear();
+    glyphs_[key] = g;
+    if (!phase) measureCache_.clear();
     dirty_ = true;
 }
 
@@ -156,13 +171,34 @@ bool FontAtlas::uploadAtlas() {
     return true;
 }
 
-const AtlasGlyph& FontAtlas::getGlyph(uint32_t cp) {
+const AtlasGlyph& FontAtlas::getGlyph(uint32_t cp, uint32_t phase) {
     if ((cp < 0x20 && cp != '\t' && cp != '\n' && cp != '\r') || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) cp = '?';
-    auto it = glyphs_.find(cp);
+    const uint32_t key = cp | (phase << 24);
+    auto it = glyphs_.find(key);
     if (it != glyphs_.end()) return it->second;
-    loadGlyph(cp);
+    loadGlyph(cp, phase);
     if (dirty_) uploadAtlas();
-    return glyphs_[cp];
+    return glyphs_[key];
+}
+
+// Moves a pen position back to the device pixel it falls in and returns which quarter-pixel glyph image belongs there.
+uint32_t FontAtlas::snap(float& x) const {
+    if (!proportional_) return 0;
+    float device = std::floor(x * backingScale_ * kPhases + 0.5f) / kPhases, whole = std::floor(device);
+    x = whole / backingScale_;
+    return static_cast<uint32_t>((device - whole) * kPhases + 0.5f) % kPhases;
+}
+
+FontAtlas* FontAtlas::sized(float scale) {
+    int size = static_cast<int>(std::lround(fontSize_ * scale));
+    if (!proportional_ || size < 6 || size == fontSize_) return nullptr;
+    auto& slot = sizes_[size];
+    if (!slot) {
+        slot = std::make_unique<FontAtlas>();
+        slot->setProportional(true);
+        if (!slot->init(fontPath_, size, backingScale_, bold_)) { sizes_.erase(size); return nullptr; }
+    }
+    return slot.get();
 }
 
 static uint32_t decodeUtf8(std::string_view text, size_t& i) {
@@ -175,6 +211,7 @@ static uint32_t decodeUtf8(std::string_view text, size_t& i) {
 }
 
 void FontAtlas::drawText(std::string_view text, float x, float y, float r, float g, float b, float a) {
+    if (proportional_) y = std::round(y * backingScale_) / backingScale_;
     UiTheme::textColor(r, g, b);
     if (text.empty()) return;
     std::vector<float> verts;
@@ -185,9 +222,10 @@ void FontAtlas::drawText(std::string_view text, float x, float y, float r, float
         if (cp == '\n') { cursorX = x; continue; }
         if (cp == '\t') { cursorX += getGlyph(' ').advance * 4; continue; }
         if (cp == '\r') { cursorX = x; continue; }
-        const AtlasGlyph& gl = getGlyph(cp);
+        float penX = cursorX;
+        const AtlasGlyph& gl = getGlyph(cp, snap(penX));
         if (gl.width > 0 && gl.height > 0) {
-            float x0 = cursorX + gl.bearingX;
+            float x0 = penX + gl.bearingX;
             float y0 = y + ascent_ - gl.bearingY;
             float x1 = x0 + gl.width;
             float y1 = y0 + gl.height;
@@ -205,6 +243,7 @@ void FontAtlas::drawText(std::string_view text, float x, float y, float r, float
 }
 
 void FontAtlas::drawTextClipped(std::string_view text, float x, float y, float clipLeft, float clipRight, float r, float g, float b, float a) {
+    if (proportional_) y = std::round(y * backingScale_) / backingScale_;
     UiTheme::textColor(r, g, b);
     if (text.empty() || clipRight <= clipLeft) return;
     float spaceAdv = getGlyph(' ').advance;
@@ -216,9 +255,10 @@ void FontAtlas::drawTextClipped(std::string_view text, float x, float y, float c
         if (cp == '\n') { cursorX = x; continue; }
         if (cp == '\t') { cursorX += spaceAdv * 4; if (cursorX > clipRight) break; continue; }
         if (cp == '\r') { cursorX = x; continue; }
-        const AtlasGlyph& gl = getGlyph(cp);
+        float penX = cursorX;
+        const AtlasGlyph& gl = getGlyph(cp, snap(penX));
         float advance = static_cast<float>(gl.advance);
-        float x0 = cursorX + gl.bearingX;
+        float x0 = penX + gl.bearingX;
         float x1 = x0 + gl.width;
         if (x1 >= clipLeft && x0 <= clipRight && gl.width > 0 && gl.height > 0) {
             float y0 = y + ascent_ - gl.bearingY;
@@ -238,6 +278,7 @@ void FontAtlas::drawTextClipped(std::string_view text, float x, float y, float c
 }
 
 void FontAtlas::drawTextScaled(std::string_view text, float x, float y, float scale, float r, float g, float b, float a) {
+    if (FontAtlas* sharp = sized(scale)) { sharp->drawText(text, x, y, r, g, b, a); return; }
     UiTheme::textColor(r, g, b);
     if (text.empty() || scale <= 0.f) return;
     std::vector<float> verts;
@@ -295,6 +336,7 @@ void FontAtlas::drawTextItalic(std::string_view text, float x, float y, float sc
 }
 
 void FontAtlas::drawTextScaledClipped(std::string_view text, float x, float y, float scale, float clipLeft, float clipRight, float r, float g, float b, float a) {
+    if (FontAtlas* sharp = sized(scale)) { sharp->drawTextClipped(text, x, y, clipLeft, clipRight, r, g, b, a); return; }
     UiTheme::textColor(r, g, b);
     if (text.empty() || scale <= 0.f || clipRight <= clipLeft) return;
     float spaceAdv = getGlyph(' ').advance;
@@ -329,6 +371,7 @@ void FontAtlas::drawTextScaledClipped(std::string_view text, float x, float y, f
 
 void FontAtlas::destroy() {
     if (atlasTex_) { glDeleteTextures(1, &atlasTex_); atlasTex_ = 0; }
+    sizes_.clear();
     glyphs_.clear();
     atlasData_.clear();
     measureCache_.clear();

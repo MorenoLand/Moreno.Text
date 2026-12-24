@@ -35,6 +35,7 @@ public:
         setDefault("tab_size", 2);
         setDefault("translate_tabs_to_spaces", true);
         setDefault("word_wrap", false);
+        setDefault("vi_mode", false);
         setDefault("highlight_line", true);
         setDefault("line_numbers", true);
         setDefault("scroll_past_end", true);
@@ -46,7 +47,6 @@ public:
         setDefault("ensure_newline_at_eof_on_save", false);
         setDefault("match_brackets", true);
         setDefault("minimap_visible", true);
-        setDefault("sidebar_visible", false);
     }
     template<typename T>
     T get(const std::string& key, const T& def) const {

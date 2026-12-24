@@ -14,6 +14,16 @@ namespace fs = std::filesystem;
 
 namespace {
 
+std::string quoted(const std::string& text) {
+#ifdef _WIN32
+    return "\"" + text + "\"";
+#else
+    std::string out = "'";
+    for (char c : text) { if (c == '\'') out += "'\\''"; else out += c; }
+    return out + "'";
+#endif
+}
+
 // Runs `git <args>` in `dir`, returns what it wrote to stdout. Empty when git is missing or fails.
 std::string runGit(const std::string& dir, const std::string& args) {
     std::string output;
@@ -30,7 +40,7 @@ std::string runGit(const std::string& dir, const std::string& args) {
     si.hStdInput = nullptr;
     si.wShowWindow = SW_HIDE;
     PROCESS_INFORMATION pi{};
-    std::string command = "git -C \"" + dir + "\" " + args;
+    std::string command = "git -C " + quoted(dir) + " " + args;
     if (CreateProcessA(nullptr, command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
         CloseHandle(writeEnd);
         char buffer[8192];
@@ -44,7 +54,7 @@ std::string runGit(const std::string& dir, const std::string& args) {
     }
     CloseHandle(readEnd);
 #else
-    std::string command = "git -C \"" + dir + "\" " + args + " 2>/dev/null";
+    std::string command = "git -C " + quoted(dir) + " " + args + " 2>/dev/null";
     if (FILE* pipe = popen(command.c_str(), "r")) {
         char buffer[8192];
         size_t got;
@@ -112,4 +122,11 @@ void GitStatus::collect(const std::string& dir, Map& out) {
     while (!top.empty() && (top.back() == '\n' || top.back() == '\r' || top.back() == ' ')) top.pop_back();
     if (top.empty()) return;
     parse(top, runGit(top, "status --porcelain=v1 -z"), out);
+}
+
+bool GitStatus::fileText(const std::string& path, bool head, std::string& text) {
+    const std::string dir = fs::path(path).parent_path().string(), name = fs::path(path).filename().string();
+    if (dir.empty() || runGit(dir, "ls-files --error-unmatch -- " + quoted(name)).empty()) return false;
+    text = runGit(dir, "show " + quoted(std::string(head ? "HEAD" : "") + ":./" + name));
+    return true;
 }

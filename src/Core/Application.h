@@ -15,6 +15,8 @@
 #include <mutex>
 #include <set>
 #include <memory>
+#include <string_view>
+#include <tuple>
 #include "Plugin/PluginHost.h"
 #include "Platform/FileAssociations.h"
 #include "Core/ExcludeRules.h"
@@ -27,12 +29,16 @@ class Minimap;
 class StatusBar;
 class SyntaxHighlighter;
 class FileBackedBuffer;
+struct SymbolIndex;
+struct IndexJob;
 
 struct AppPaths {
     std::string exeDir, dataDir, packagesDir, installedPackagesDir;
     std::string cacheDir, localDir, libDir, backupDir;
     bool portable = false;
 };
+
+struct ThemeColor;
 
 struct SelRange {
     size_t anchor = 0, cursor = 0;
@@ -59,7 +65,11 @@ struct FindState {
     bool regex = false;
     bool caseSensitive = false;
     bool wholeWord = false;
-    std::vector<size_t> matches;
+    bool preserveCase = false;
+    bool inSelection = false;
+    std::vector<std::pair<size_t, size_t>> scope;   // ranges searched while inSelection is on, valid for a text of scopeSize bytes
+    size_t scopeSize = 0;
+    std::vector<size_t> matches, lengths;
     size_t currentMatch = 0;
 };
 
@@ -144,6 +154,8 @@ struct TabBuffer {
     std::vector<UndoStep> undoStack, redoStack;
     size_t savedHash = 0;
     std::set<std::pair<int,int>> foldedRegions;
+    std::set<int> bookmarks;
+    std::set<size_t> inlineDiffOpen;
     bool dirty = false;
     bool binaryView = false;
     uintmax_t binaryFileSize = 0;
@@ -162,6 +174,7 @@ struct TabBuffer {
     std::string pluginColorScheme;
     std::string manualSyntaxName;
     bool pluginOwned = false;
+    uint64_t lastUsed = 0;   // larger means visited more recently
 };
 
 enum class StatusPopup { None, Indent, Syntax };
@@ -179,9 +192,11 @@ public:
     static Application& instance();
     int run(int argc, char** argv);
     int runSelfTest(const std::string& resultPath);
+    int runSnapshots(const std::string& folder);
+    bool snapshotMode() const { return snapshotMode_; }
     bool isBorderlessMaximized() const { return borderlessMaximized_; }
     const AppPaths& paths() const { return paths_; }
-    void quit() { running_ = false; }
+    void quit();
     SyntaxHighlighter& syntax() { return *syntax_; }
     void newBuffer();
     void saveFile();
@@ -199,6 +214,7 @@ public:
     void tabSelectionAction(int action, int arg = 0);  // 0 unselect others, 1 unselect to left, 2 right, 3 unselect current, 4 select to left, 5 right, 6 focus left, 7 right, 8 focus nth
     bool tabIsSelected(size_t index) const { return selectedTabs_.count(index) > 0; }
     void clearRecentFiles();
+    void removeDeletedRecentFiles();
     void cancelFindInFiles();
     bool detachTabToNewWindow(size_t index);
     void openFileDialog();
@@ -222,7 +238,7 @@ public:
     void toggleConsole();
     void toggleFullscreen();
     void toggleMinimap() { minimapVisible_ = !minimapVisible_; }
-    void toggleWordWrap() { wordWrap_ = !wordWrap_; visualLines_.clear(); }
+    void toggleWordWrap() { wordWrap_ = !wordWrap_; scrollX_ = 0.f; }
     void toggleMaximize();
     void toggleBoldText();
     void openSettingsFile();
@@ -255,8 +271,11 @@ public:
     void expandSelectionToTag();
     void expandSelectionToLine();
     void expandSelectionToWord();
+    void expandSelectionToParagraph();
+    void expandSelectionToPreviousLine();
     void expandSelectionToBrackets();
     void expandSelectionToIndentation();
+    void expandSelectionToBlock();
     void expandSelectionToScope();
     void splitSelectionIntoLines();
     void singleSelection();
@@ -290,6 +309,14 @@ public:
     void addNextLine();
     void changeFontSize(int delta);
     FontAtlas& boldFontAtlas();
+    const std::string& editorFontPath();
+    bool loadEditorFont(int size);
+    float backingScale() const;
+    void openFontPicker();
+    void updateFontResults(const std::string& pattern);
+    void setFontFace(const std::string& name);
+    std::string editorFontFace_, editorFontPath_;   // the setting last resolved and the file it led to
+    std::vector<std::string> fontNames_;
     int boldAtlasSize_ = 0;
     float boldAtlasScale_ = 0.f;
     void resetFontSize();
@@ -311,7 +338,7 @@ public:
     void previousTab();
     void selectTabByIndex(size_t index);
     void selectLastTab();
-    void closeWindow() { running_ = false; }
+    void closeWindow() { quit(); }
     void findUnder(bool forward);
     void findAllUnder();
     void quickSkipNext();
@@ -319,6 +346,12 @@ public:
     void useSelectionForReplace();
     void replaceNext();
     void setMark();
+    void clearMark() { markPos_ = std::string::npos; }
+    void stepTabStack(int direction);
+    void endTabStack();
+    void toggleSaveAllOnBuild();
+    void showBuildResults();
+    bool menuChecked(const std::string& label) const;
     void selectToMark();
     void deleteToMark();
     void swapWithMark();
@@ -339,10 +372,15 @@ public:
     void insertNewline();
     void loadKeymaps();
     std::string scopeAt(size_t pos) const;
+    void showScopeName();
     static bool scopeSelectorMatches(const std::string& selector, const std::string& scope);
     bool evaluateKeyContext(const std::string& key, const std::string& op, const nlohmann::json& operand, bool matchAll);
     void registerCommandHandlers();
     void applyLiveSettings();
+    std::string syntaxSettingsPath() const;
+    void openSyntaxSettings();
+    void applySyntaxSettings();
+    bool syntaxSettingsActive_ = false;
     bool matchBracketsEnabled() const { return matchBrackets_; }
     void applySaveTransforms();
     void noteFileTime(const std::string& path);
@@ -358,6 +396,8 @@ public:
     bool renamePath(const std::string& oldPath, const std::string& newName);
     bool deletePath(const std::string& path);
     void refreshSidebarTree();
+    bool sidebarHolds(const std::string& path);
+    void revealInSidebar();
     void toggleSpellCheck();
     void nextMisspelling();
     void previousMisspelling();
@@ -372,6 +412,16 @@ public:
     void openMouseBindings();
     void showFileAssociations();   // choose which file extensions Moreno Text opens (Windows)
     bool handleDialogEvent(const SDL_Event& e);   // About and File Associations: true when the event was theirs
+    struct OpenPopup;
+    bool describeOpenPopup(OpenPopup& popup, float caretX, float caretY);
+    float statusPopupWidth();
+    std::string caretSummary(size_t line, size_t column) const;
+    float acListWidth();
+    static constexpr float kFindRowH = 32.f;
+    float findBarHeight() const { return find_.active ? (find_.replaceActive ? kFindRowH * 2.f : kFindRowH) : 0.f; }
+    struct FindBarLayout;
+    FindBarLayout findBarLayout(float windowW, float windowH) const;
+    float gotoPanelWidth(float windowW) const { return std::max(260.f, std::min(600.f, windowW - 48.f)); }
     void drawDialogs(float windowW, float windowH);
     bool aboutOpen_ = false;
     bool assocOpen_ = false;
@@ -388,6 +438,73 @@ public:
     void previousModification();
     void revertHunk();
     void revertAllModifications();
+    void toggleInlineDiff(bool preferHide = false);
+    void diffWithSaved();
+    void showDiff(const std::string& oldName, const std::string& oldText, const std::string& newName, const std::string& newText);
+    void replaceRanges(const std::vector<std::pair<SelRange, std::string>>& changes);
+    void replaceSelections(const std::function<std::string(const std::string&)>& change);
+    void rot13Selection();
+    void encodeHtmlSelection();
+    void evaluateSelection();
+    void trimTrailingWhitespace();
+    std::string linkAt(size_t pos) const;
+    void openLinkAtCursor();
+    void openTerminalIn(const std::string& dir);
+    void openTerminalHere();
+    void openInBrowser();
+    void openContainingFolder();
+    void renameCurrentFile();
+    struct ImageView { unsigned int texture = 0; int width = 0, height = 0; float zoom = 0.f, panX = 0.f, panY = 0.f; bool loaded = false; std::filesystem::file_time_type stamp{}; };
+    static bool isImagePath(const std::string& path);
+    ImageView* imageFor(const std::string& path, bool binary);
+    static float imageZoom(const ImageView& image, float width, float height);
+    void drawImage(ImageView& image, float left, float top, float right, float bottom, float windowH);
+    std::string imageSummary(const ImageView& image, float width, float height) const;
+    bool handleImageEvent(const SDL_Event& e, float left, float top, float right, float bottom);
+    void toggleHexView();
+    std::map<std::string, ImageView> images_;
+    std::set<std::string> hexPaths_;   // files shown as bytes on request
+    bool imageDragging_ = false;
+    struct SidebarRow { int tab = -1; SidebarNode* node = nullptr; SidebarNode* parent = nullptr; float y = 0.f; };
+    std::vector<SidebarRow> sidebarRows();
+    float sidebarFilesH() const;
+    void focusSidebar();
+    void toggleOpenFiles();
+    bool handleSidebarKey(const SDL_Event& e);
+    bool clickOpenFile(const SDL_Event& e, float top);
+    void drawOpenFiles(class FontAtlas& font, std::vector<float>& v, const std::function<void(const std::string&, float, float, float, const ThemeColor&)>& text, float top, float bottom, float scale);
+    bool openFilesShown_ = true, sidebarFocus_ = false;
+    size_t sidebarCursor_ = 0;
+    bool applySession(const nlohmann::json& data);
+    void openWorkspace(const std::string& path);
+    void saveWorkspaceTo(const std::string& path);
+    void closeWorkspace();
+    void workspaceDialog(bool save);
+    std::string workspaceFile_;
+    void toggleMenuBar();
+    enum class ViMode { Normal, Insert, Visual, VisualLine };
+    struct ViMotion { size_t from = 0, to = 0; bool lines = false, inclusive = false, object = false, jump = false, keepX = false; };
+    void loadViSetting();
+    void toggleViMode();
+    bool handleViEvent(const SDL_Event& e);
+    bool viCommanding() const;
+    const char* viModeName() const;
+    void viRun();
+    int viReadMotion(const std::string& keys, size_t& i, int count, bool forOperator, size_t pos, ViMotion& m);
+    void viOperate(const std::string& op, char reg, size_t a, size_t b, bool lines);
+    void viPaste(char reg, bool afterCaret, int count);
+    void viPlace(size_t pos);
+    void viEnterInsert(size_t pos);
+    void viLeave();
+    void viStore(char reg, const std::string& text, bool lines);
+    void viColon(const std::string& command);
+    bool viOn_ = false, viRepeating_ = false;
+    ViMode viMode_ = ViMode::Normal;
+    std::string viKeys_, viChange_, viInserted_;
+    char viFind_ = '\0', viFindChar_ = '\0';
+    size_t viAnchor_ = 0, viCursor_ = 0, viInsertAt_ = 0;
+    std::map<char, std::pair<std::string, bool>> viRegisters_;
+    std::map<std::pair<size_t, char>, size_t> viMarks_;
     void openProject();
     void openProjectFile(const std::string& path);
     void saveProjectAs();
@@ -448,6 +565,7 @@ public:
     void openBuildPicker();
     void gotoDefinition();
     void gotoReference();
+    void openIndexStatus();
     void commandGotoSymbolInProject() { openGotoWithPrefix("@@"); }
     void openLocation(const std::string& path, size_t line);
     void previousResult();
@@ -476,7 +594,8 @@ private:
     bool fadeFold_ = true, autoCompleteOn_ = true, acPending_ = false;
     int acDelayMs_ = 0;
     Uint32 acDueAt_ = 0;
-    bool selBorder_ = false, copyEmpty_ = true, overwrite_ = false, moveToLimit_ = false, relNums_ = false;
+    bool selBorder_ = false, copyEmpty_ = true, overwrite_ = false, moveToLimit_ = false, relNums_ = false, lineNumbers_ = true, highlightLine_ = true;
+    std::string drawSpaces_ = "selection";   // draw_white_space: none, selection or all
     bool anySelection() const;
     bool caretWide_ = false, caretBlock_ = false, hidePointerTyping_ = false, pointerHidden_ = false;
     int caretBlinkMs_ = 500, scrollContextLines_ = 0;
@@ -513,9 +632,19 @@ private:
     void updatePackageFileResults(const std::string& pattern);
     void refreshDiffHunks(bool force);
     void drawModificationMarkers(float gutterRight, float textOriginY, float lineStep, float top, float bottom);
+    bool inlineDiffShown(const DiffHunk& hunk) const;
+    bool hunkHolds(const DiffHunk& hunk, size_t line) const;
     std::vector<DiffHunk> diffHunks_;
     std::vector<std::string> diffOldLines_;
-    uint32_t diffComputedAt_ = 0;
+    std::set<size_t> inlineDiffOpen_;   // changes shown in the text, by their first line in the text compared against
+    uint32_t diffComputedAt_ = 0, diffVersion_ = 0;
+    std::string diffKey_;               // what diffHunks_ was computed for
+    // The text changes are measured against: the version git has staged, or the file as last saved outside a repository.
+    struct DiffBase { std::string path, text; bool tracked = false; uint32_t version = 0; };
+    std::shared_ptr<const DiffBase> diffBase_;
+    std::mutex diffBaseMutex_;
+    std::atomic<bool> diffBaseBusy_{false}, diffBaseStale_{true};
+    void requestDiffBase();
     void updateEncodingResults(const std::string& query);
     void updateProjectResults(const std::string& pattern);
     std::string encodeForSave(const std::string& path, const std::string& utf8) const;
@@ -553,13 +682,24 @@ private:
     void showBuildTab();
     void indexBuildResults();
     void updateProjectSymbolResults(const std::string& pattern);
+    std::string indexKey();
+    void startIndexing();
+    void pollIndexing();
+    bool indexProgress(std::string& text, float& part) const;
+    void refreshGotoRows();
+    void updateIndexStatusResults();
+    void chooseIndexStatusRow();
+    void settleDefinition();
+    std::shared_ptr<const SymbolIndex> symbolIndex_;
+    std::shared_ptr<IndexJob> indexJob_;
+    uint32_t indexedAt_ = 0;
+    bool indexStale_ = false;
+    float indexLabelX_ = 0.f, indexLabelW_ = 0.f;
+    std::string definitionWord_;   // Goto Definition waiting for the index, and where it was asked for
+    std::pair<size_t, size_t> definitionFrom_{0, 0};
     void updateBuildPickerResults(const std::string& pattern);
     std::shared_ptr<BuildJob> buildJob_;
     std::string buildSystemName_, buildFileRegex_, buildWorkDir_;
-    std::vector<std::string> projectSymbolNames_, projectSymbolPaths_;
-    std::vector<size_t> projectSymbolLines_;
-    uint32_t projectSymbolsBuiltAt_ = 0;
-    std::string projectSymbolsRoot_;
     void openFindHit(size_t index);
     std::vector<std::pair<std::string, size_t>> findHits_;
     std::vector<std::pair<size_t, size_t>> findResultLines_;  // buffer line -> index into findHits_
@@ -568,7 +708,9 @@ private:
     std::string killRing_;
     std::string wordOrSelectionAtCursor() const;
     bool tabsVisible_ = true, statusBarVisible_ = true, distractionFree_ = false;
-    bool dfSavedSidebar_ = false, dfSavedMinimap_ = false, dfSavedTabs_ = true, dfSavedStatus_ = true, dfSavedFullscreen_ = false;
+    bool dfSavedSidebar_ = false, dfSavedMinimap_ = false, dfSavedTabs_ = true, dfSavedStatus_ = true, dfSavedFullscreen_ = false, dfSavedWrap_ = false;
+    float centeredColumn();
+    void placeTextColumn();
     std::vector<std::pair<size_t, size_t>> jumpStack_;
     size_t jumpIndex_ = 0;
     Application() = default;
@@ -584,7 +726,8 @@ private:
     void update();
     void render();
     void updateTitle();
-    void invalidateLineIndex() const { lineIndexDirty_ = true; }
+    void invalidateLineIndex() const { lineIndexDirty_ = true; ++textVersion_; }
+    mutable uint64_t textVersion_ = 1;
     void rebuildLineIndex() const;
     size_t lineStart(size_t pos) const;
     size_t lineEnd(size_t pos) const;
@@ -610,6 +753,8 @@ private:
     void doRedo();
     void doReplace();
     void doReplaceAll();
+    std::vector<std::string> replacementTexts(size_t first, size_t count) const;
+    void toggleFindInSelection();
     std::string selectedTextOrLine() const;
     void copySelectionOrLine();
     void cutSelectionOrLine();
@@ -622,6 +767,9 @@ private:
     void executePluginCommand(int index);
     // tabs
     std::vector<TabBuffer> tabs_;
+    std::vector<size_t> tabStack_;   // tabs by last visit while Ctrl+Tab is held, empty otherwise
+    size_t tabStackPos_ = 0;
+    uint64_t tabClock_ = 0;
     size_t activeTab_ = 0;
     std::vector<EditorGroup> editorGroups_;
     size_t activeGroup_ = 0;
@@ -672,7 +820,6 @@ private:
     bool dragTextPending_ = false, dragTextActive_ = false;
     size_t dragSelA_ = 0, dragSelB_ = 0;
     int dragStartX_ = 0, dragStartY_ = 0;
-    size_t textPosAtMouse(float mx, float my);
     void moveActiveTab(int delta);
     void autoScrollSelectionDrag();
     int clickUnit_ = 1;
@@ -696,7 +843,7 @@ private:
     bool autoScrollActive_ = false;
     bool columnDragging_ = false, columnMoved_ = false;
     float columnStartX_ = 0.f, columnStartY_ = 0.f;
-    size_t columnStartLine_ = 0;
+    size_t columnStartRow_ = 0;
     bool handleMiddleColumnSelect(const SDL_Event& e);
     size_t textOffsetAt(float x, float y, int& zone);
     int hoverLastX_ = -1, hoverLastY_ = -1;
@@ -751,13 +898,14 @@ private:
     std::atomic<bool> sidebarWatchRunning_{false};
     std::atomic<bool> sidebarRefreshPending_{false};
     std::vector<UndoStep> undoStack_, redoStack_;
+    bool snapshotMode_ = false;   // drawing offscreen: popups stay inside the main frame
     bool noSession_ = false;   // self-test runs must not write the session
     size_t savedHash_ = 0;   // hash of the text as last saved or loaded; undo back to it clears the modified flag
     std::chrono::milliseconds undoWindow_{500};
     FindState find_;
     int findFocus_ = 0;
     GotoState goto_;
-    enum GotoMode { Files, Symbols, Lines, Words, ProjectSymbols, Builds, ColorSchemes, Snippets, PasteHistory, Encodings, Projects, PackageFiles, SpellSuggest, Dictionaries, UiThemes } gotoMode_ = Files;
+    enum GotoMode { Files, Symbols, Lines, Words, ProjectSymbols, Builds, ColorSchemes, Snippets, PasteHistory, Encodings, Projects, PackageFiles, SpellSuggest, Dictionaries, UiThemes, Fonts, IndexStatus } gotoMode_ = Files;
     void updateGotoResults();
     CommandPaletteState commandPalette_;
     std::string pluginStatusText_;
@@ -815,9 +963,33 @@ private:
     float tabDragOffsetX_ = 0.f;
     // word wrap
     bool wordWrap_ = false;
-    struct VisualLine { int bufferLine; int startCol; int endCol; };
-    std::vector<VisualLine> visualLines_;
-    void buildVisualLineMap(float editorWidth, float gutterWidth);
+    // screen rows (see ApplicationRows.cpp): one line can take several, or none while it is folded away
+    struct TextRow { size_t line = 0, start = 0, end = 0; float indent = 0.f; bool first = true, last = true; int removed = -1; };   // removed: index into diffOldLines_
+    struct EditorArea { float paneRight = 0, left = 0, top = 0, right = 0, bottom = 0, textX = 0, originY = 0; };   // the active pane; originY is where the first row starts
+    using RowKey = std::tuple<size_t, uint64_t, size_t, float, float, std::set<std::pair<int,int>>, std::set<size_t>, uint32_t>;
+    std::vector<TextRow> rows_;   // empty while every line is exactly one row
+    std::vector<size_t> rowOfLine_;
+    RowKey rowsKey_{};
+    std::string marksText_;       // the text foldedRegions_ and bookmarks_ were last matched to
+    size_t marksTab_ = std::string::npos;
+    uint64_t marksVersion_ = 0;
+    static std::vector<size_t> wrapBreaks(std::string_view line, float width, float& indent);
+    EditorArea editorArea();
+    float wrapWidth();
+    void trackLineMarks();
+    void syncRows();
+    size_t rowCount() const;
+    TextRow rowAt(size_t index) const;
+    size_t rowOfLine(size_t line) const;
+    size_t rowOfPos(size_t pos) const;
+    float xInRow(const TextRow& row, size_t pos) const;
+    size_t posInRow(const TextRow& row, float x) const;
+    size_t rowAtY(float y);
+    size_t posAtPoint(float x, float y);
+    size_t stepRows(size_t pos, long delta, float& x);
+    size_t skipFold(size_t pos, bool forward) const;
+    std::pair<float, float> foldPill(const TextRow& row) const;
+    float maxScrollY();
     // box/column selection
     bool boxSelActive_ = false;
     int boxSelStartLine_ = 0, boxSelStartCol_ = 0;
@@ -846,7 +1018,7 @@ private:
     std::set<int> closedPluginViewIds_;
     std::string pendingPluginCommand_;
     uint32_t pendingPluginCommandTicks_ = 0;
-    void pollPluginBridge();
+    bool pollPluginBridge();   // false when no request was waiting
     std::string pluginEventKey(size_t tabIndex) const;
     void firePluginEvent(const char* event, const std::string& key, bool withContent);
     void firePluginEvent(const char* event, bool withContent = false);
@@ -860,6 +1032,7 @@ private:
     bool forwardToRunningInstance(int argc, char** argv);   // true when another window took the files and this process should exit
     void pollOpenRequests();
     bool showWindowPending_ = true;
+    uint32_t activeAt_ = 0;   // when something last happened; the loop slows down once this is a second old
     unsigned long warmOwnerPid_ = 0;
     uint32_t warmLastPoll_ = 0, warmLastOwnerCheck_ = 0, warmNextSpareCheck_ = 0;
     void ensureWarmSpare();
@@ -928,6 +1101,9 @@ private:
     std::vector<PluginPaletteCommand> pluginCommands_;
     bool closeConfirmOpen_ = false;
     size_t closeConfirmIndex_ = 0;
+    static constexpr size_t kHotLimit = 8u * 1024u * 1024u;   // unsaved text above this size is not kept between runs
+    bool quitting_ = false;             // the close confirmation is being shown because of quit()
+    std::set<size_t> quitDiscard_;      // tabs answered with Don't Save while quitting
     std::string menuStyle_ = "icon";
     // popup window
     SDL_Window* popupWin_ = nullptr;

@@ -4,6 +4,8 @@
 #include "Renderer/GLRenderer.h"
 #include "icon_data.h"
 #include "Theme/UiTheme.h"
+#include "UI/PopupList.h"
+#include "UI/Shapes.h"
 #include <GL/glew.h>
 #include <algorithm>
 #include <cstdio>
@@ -28,17 +30,17 @@ void Titlebar::buildMenu() {
     };
     submenus_ = {
         {{"New File","Ctrl+N",[]{ Application::instance().newBuffer(); }},{"New Window","Ctrl+Shift+N",[]{ Application::instance().newWindow(); }},{"Open File...","Ctrl+O",[]{ Application::instance().openFileDialog(); }},{"Open Folder...","",[]{ Application::instance().openFolderDialog(); }},{"Open Recent",">",nullptr},{"","",nullptr,true},{"Save","Ctrl+S",[]{ Application::instance().saveFile(); }},{"Save As...","Ctrl+Shift+S",[]{ Application::instance().saveFileAs(); }},{"Save All","",[]{ Application::instance().saveAll(); }},{"","",nullptr,true},{"Toggle Bold Text","",[]{ Application::instance().toggleBoldText(); }},{"","",nullptr,true},{"Close File","Ctrl+W",[]{ Application::instance().closeCurrentTab(); }},{"Split View","",[]{ Application::instance().splitView(); }},{"Close All Files","",[]{ Application::instance().closeAllFiles(); }},{"","",nullptr,true},{"Reopen with Encoding...","",[]{ Application::instance().openReopenEncodingPicker(); }},{"Save with Encoding...","",[]{ Application::instance().openSaveEncodingPicker(); }},{"Print...","",[]{ Application::instance().printDocument(); }},{"Close Window","Ctrl+Shift+W",[]{ Application::instance().closeWindow(); }},{"Reopen Closed Tab","Ctrl+Shift+T",[]{ Application::instance().reopenClosedTab(); }},{"Revert File","",[]{ Application::instance().revertFile(); }},{"","",nullptr,true},{"Exit","Alt+F4",[]{ Application::instance().quit(); }}},
-        {{"Undo","Ctrl+Z",[]{ Application::instance().commandUndo(); }},{"Redo","Ctrl+Y",[]{ Application::instance().commandRedo(); }},{"","",nullptr,true},{"Cut","Ctrl+X",[]{ Application::instance().commandCut(); }},{"Copy","Ctrl+C",[]{ Application::instance().commandCopy(); }},{"Paste","Ctrl+V",[]{ Application::instance().commandPaste(); }},{"Paste and Indent","Ctrl+Shift+V",[]{ Application::instance().commandPasteAndIndent(); }},{"","",nullptr,true},{"Select All","Ctrl+A",[]{ Application::instance().commandSelectAll(); }},{"","",nullptr,true},{"Indent Line","Ctrl+]",[]{ Application::instance().indentSelection(); }},{"Unindent Line","Ctrl+[",[]{ Application::instance().unindentSelection(); }},{"","",nullptr,true},{"Swap Line Up","Ctrl+Shift+Up",[]{ Application::instance().swapLineUp(); }},{"Swap Line Down","Ctrl+Shift+Down",[]{ Application::instance().swapLineDown(); }},{"Duplicate Line","Ctrl+Shift+D",[]{ Application::instance().duplicateLine(); }},{"Delete Line","Ctrl+Shift+K",[]{ Application::instance().deleteLine(); }},{"Join Lines","Ctrl+Shift+J",[]{ Application::instance().joinLines(); }},{"","",nullptr,true},{"Insert Line Before","Ctrl+Shift+Enter",[]{ Application::instance().insertLineBefore(); }},{"Insert Line After","Ctrl+Enter",[]{ Application::instance().insertLineAfter(); }},{"Delete Word Forward","Ctrl+Delete",[]{ Application::instance().deleteWordForward(); }},{"Delete Word Backward","Ctrl+Backspace",[]{ Application::instance().deleteWordBackward(); }},{"Delete to End","Ctrl+K Ctrl+K",[]{ Application::instance().deleteToLineEnd(); }},{"Delete to Beginning","Ctrl+K Ctrl+Backspace",[]{ Application::instance().deleteToLineStart(); }},{"Transpose","Ctrl+T",[]{ Application::instance().transposeCharacters(); }},{"","",nullptr,true},{"Sort Lines","F9",[]{ Application::instance().sortLines(false); }},{"Sort Lines (Case Sensitive)","Ctrl+F9",[]{ Application::instance().sortLines(true); }},{"Reverse Lines","",[]{ Application::instance().reverseLines(); }},{"Unique Lines","",[]{ Application::instance().uniqueLines(); }},{"","",nullptr,true},{"Fold","Ctrl+Shift+[",[]{ Application::instance().foldCurrent(); }},{"Unfold","Ctrl+Shift+]",[]{ Application::instance().unfoldCurrent(); }},{"Fold All","Ctrl+K Ctrl+1",[]{ Application::instance().commandFoldAll(); }},{"Unfold All","Ctrl+K Ctrl+J",[]{ Application::instance().commandUnfoldAll(); }},{"Fold Level 2","Ctrl+K Ctrl+2",[]{ Application::instance().foldByLevel(2); }},{"Fold Level 3","Ctrl+K Ctrl+3",[]{ Application::instance().foldByLevel(3); }},{"","",nullptr,true},{"Set Mark","Ctrl+K Ctrl+Space",[]{ Application::instance().setMark(); }},{"Select to Mark","Ctrl+K Ctrl+A",[]{ Application::instance().selectToMark(); }},{"Delete to Mark","Ctrl+K Ctrl+W",[]{ Application::instance().deleteToMark(); }},{"Swap with Mark","Ctrl+K Ctrl+X",[]{ Application::instance().swapWithMark(); }},{"Yank","Ctrl+K Ctrl+Y",[]{ Application::instance().yank(); }},{"","",nullptr,true},{"Wrap Paragraph","Alt+Q",[]{ Application::instance().wrapParagraph(80); }},{"Wrap Paragraph at 70 Characters","",[]{ Application::instance().wrapParagraph(70); }},{"Wrap Paragraph at 72 Characters","",[]{ Application::instance().wrapParagraph(72); }},{"Wrap Paragraph at 78 Characters","",[]{ Application::instance().wrapParagraph(78); }},{"Wrap Paragraph at 100 Characters","",[]{ Application::instance().wrapParagraph(100); }},{"Wrap Paragraph at 120 Characters","",[]{ Application::instance().wrapParagraph(120); }},{"","",nullptr,true},{"Show Completions","Ctrl+Space",[]{ Application::instance().showCompletions(); }},{"Wrap Selection With Tag","Alt+Shift+W",[]{ Application::instance().wrapSelectionWithTag(); }},{"","",nullptr,true},{"Toggle Line Comment","Ctrl+/",[]{ Application::instance().toggleLineComment(); }},{"Toggle Block Comment","Ctrl+Shift+/",[]{ Application::instance().toggleBlockComment(); }},{"","",nullptr,true},{"Upper Case","Ctrl+K Ctrl+U",[]{ Application::instance().convertCaseUpper(); }},{"Lower Case","Ctrl+K Ctrl+L",[]{ Application::instance().convertCaseLower(); }},{"Title Case","",[]{ Application::instance().convertCaseTitle(); }},{"Swap Case","",[]{ Application::instance().convertCaseSwap(); }},{"Copy as HTML","",[]{ Application::instance().copyAsHtml(); }},{"lowerCamelCase","",[]{ Application::instance().convertIdentifierCase(0); }},{"UpperCamelCase","",[]{ Application::instance().convertIdentifierCase(1); }},{"snake_case","",[]{ Application::instance().convertIdentifierCase(2); }},{"kebab-case","",[]{ Application::instance().convertIdentifierCase(3); }},{"","",nullptr,true},{"Undo Selection","Ctrl+U",[]{ Application::instance().softUndo(); }},{"Redo Selection","Ctrl+Shift+U",[]{ Application::instance().softRedo(); }},{"Paste from History","Ctrl+K Ctrl+V",[]{ Application::instance().openPasteHistory(); }},{"Reindent","Ctrl+K Ctrl+]",[]{ Application::instance().reindent(); }},{"Close Tag","Alt+.",[]{ Application::instance().closeTag(); }},{"","",nullptr,true},{"Shuffle Lines","",[]{ Application::instance().shuffleLines(); }},{"Revert Hunk","Ctrl+K Ctrl+Z",[]{ Application::instance().revertHunk(); }},{"Revert All Modifications","Ctrl+K Ctrl+Shift+Z",[]{ Application::instance().revertAllModifications(); }},{"Selections: Sort","",[]{ Application::instance().permuteSelections(0); }},{"Selections: Sort (Case Sensitive)","",[]{ Application::instance().permuteSelections(1); }},{"Selections: Reverse","",[]{ Application::instance().permuteSelections(2); }},{"Selections: Unique","",[]{ Application::instance().permuteSelections(3); }},{"Selections: Shuffle","",[]{ Application::instance().permuteSelections(4); }}},
+        {{"Undo","Ctrl+Z",[]{ Application::instance().commandUndo(); }},{"Redo","Ctrl+Y",[]{ Application::instance().commandRedo(); }},{"","",nullptr,true},{"Cut","Ctrl+X",[]{ Application::instance().commandCut(); }},{"Copy","Ctrl+C",[]{ Application::instance().commandCopy(); }},{"Paste","Ctrl+V",[]{ Application::instance().commandPaste(); }},{"Paste and Indent","Ctrl+Shift+V",[]{ Application::instance().commandPasteAndIndent(); }},{"","",nullptr,true},{"Select All","Ctrl+A",[]{ Application::instance().commandSelectAll(); }},{"","",nullptr,true},{"Indent Line","Ctrl+]",[]{ Application::instance().indentSelection(); }},{"Unindent Line","Ctrl+[",[]{ Application::instance().unindentSelection(); }},{"","",nullptr,true},{"Swap Line Up","Ctrl+Shift+Up",[]{ Application::instance().swapLineUp(); }},{"Swap Line Down","Ctrl+Shift+Down",[]{ Application::instance().swapLineDown(); }},{"Duplicate Line","Ctrl+Shift+D",[]{ Application::instance().duplicateLine(); }},{"Delete Line","Ctrl+Shift+K",[]{ Application::instance().deleteLine(); }},{"Join Lines","Ctrl+Shift+J",[]{ Application::instance().joinLines(); }},{"","",nullptr,true},{"Insert Line Before","Ctrl+Shift+Enter",[]{ Application::instance().insertLineBefore(); }},{"Insert Line After","Ctrl+Enter",[]{ Application::instance().insertLineAfter(); }},{"Delete Word Forward","Ctrl+Delete",[]{ Application::instance().deleteWordForward(); }},{"Delete Word Backward","Ctrl+Backspace",[]{ Application::instance().deleteWordBackward(); }},{"Delete to End","Ctrl+K Ctrl+K",[]{ Application::instance().deleteToLineEnd(); }},{"Delete to Beginning","Ctrl+K Ctrl+Backspace",[]{ Application::instance().deleteToLineStart(); }},{"Transpose","Ctrl+T",[]{ Application::instance().transposeCharacters(); }},{"","",nullptr,true},{"Sort Lines","F9",[]{ Application::instance().sortLines(false); }},{"Sort Lines (Case Sensitive)","Ctrl+F9",[]{ Application::instance().sortLines(true); }},{"Reverse Lines","",[]{ Application::instance().reverseLines(); }},{"Unique Lines","",[]{ Application::instance().uniqueLines(); }},{"","",nullptr,true},{"Fold","Ctrl+Shift+[",[]{ Application::instance().foldCurrent(); }},{"Unfold","Ctrl+Shift+]",[]{ Application::instance().unfoldCurrent(); }},{"Fold All","Ctrl+K Ctrl+1",[]{ Application::instance().commandFoldAll(); }},{"Unfold All","Ctrl+K Ctrl+J",[]{ Application::instance().commandUnfoldAll(); }},{"Fold Level 2","Ctrl+K Ctrl+2",[]{ Application::instance().foldByLevel(2); }},{"Fold Level 3","Ctrl+K Ctrl+3",[]{ Application::instance().foldByLevel(3); }},{"","",nullptr,true},{"Set Mark","Ctrl+K Ctrl+Space",[]{ Application::instance().setMark(); }},{"Select to Mark","Ctrl+K Ctrl+A",[]{ Application::instance().selectToMark(); }},{"Delete to Mark","Ctrl+K Ctrl+W",[]{ Application::instance().deleteToMark(); }},{"Swap with Mark","Ctrl+K Ctrl+X",[]{ Application::instance().swapWithMark(); }},{"Yank","Ctrl+K Ctrl+Y",[]{ Application::instance().yank(); }},{"","",nullptr,true},{"Wrap Paragraph","Alt+Q",[]{ Application::instance().wrapParagraph(80); }},{"Wrap Paragraph at 70 Characters","",[]{ Application::instance().wrapParagraph(70); }},{"Wrap Paragraph at 72 Characters","",[]{ Application::instance().wrapParagraph(72); }},{"Wrap Paragraph at 78 Characters","",[]{ Application::instance().wrapParagraph(78); }},{"Wrap Paragraph at 100 Characters","",[]{ Application::instance().wrapParagraph(100); }},{"Wrap Paragraph at 120 Characters","",[]{ Application::instance().wrapParagraph(120); }},{"","",nullptr,true},{"Show Completions","Ctrl+Space",[]{ Application::instance().showCompletions(); }},{"Wrap Selection With Tag","Alt+Shift+W",[]{ Application::instance().wrapSelectionWithTag(); }},{"","",nullptr,true},{"Toggle Line Comment","Ctrl+/",[]{ Application::instance().toggleLineComment(); }},{"Toggle Block Comment","Ctrl+Shift+/",[]{ Application::instance().toggleBlockComment(); }},{"","",nullptr,true},{"Upper Case","Ctrl+K Ctrl+U",[]{ Application::instance().convertCaseUpper(); }},{"Lower Case","Ctrl+K Ctrl+L",[]{ Application::instance().convertCaseLower(); }},{"Title Case","",[]{ Application::instance().convertCaseTitle(); }},{"Swap Case","",[]{ Application::instance().convertCaseSwap(); }},{"ROT13","",[]{ Application::instance().rot13Selection(); }},{"Encode HTML Characters","",[]{ Application::instance().encodeHtmlSelection(); }},{"Evaluate Sum","",[]{ Application::instance().evaluateSelection(); }},{"Trim Trailing Whitespace","",[]{ Application::instance().trimTrailingWhitespace(); }},{"Copy as HTML","",[]{ Application::instance().copyAsHtml(); }},{"lowerCamelCase","",[]{ Application::instance().convertIdentifierCase(0); }},{"UpperCamelCase","",[]{ Application::instance().convertIdentifierCase(1); }},{"snake_case","",[]{ Application::instance().convertIdentifierCase(2); }},{"kebab-case","",[]{ Application::instance().convertIdentifierCase(3); }},{"","",nullptr,true},{"Undo Selection","Ctrl+U",[]{ Application::instance().softUndo(); }},{"Redo Selection","Ctrl+Shift+U",[]{ Application::instance().softRedo(); }},{"Paste from History","Ctrl+K Ctrl+V",[]{ Application::instance().openPasteHistory(); }},{"Reindent","Ctrl+K Ctrl+]",[]{ Application::instance().reindent(); }},{"Close Tag","Alt+.",[]{ Application::instance().closeTag(); }},{"","",nullptr,true},{"Shuffle Lines","",[]{ Application::instance().shuffleLines(); }},{"Toggle Inline Diff","Ctrl+K Ctrl+/",[]{ Application::instance().toggleInlineDiff(); }},{"Compare with Saved","",[]{ Application::instance().diffWithSaved(); }},{"Revert Hunk","Ctrl+K Ctrl+Z",[]{ Application::instance().revertHunk(); }},{"Revert All Modifications","Ctrl+K Ctrl+Shift+Z",[]{ Application::instance().revertAllModifications(); }},{"Selections: Sort","",[]{ Application::instance().permuteSelections(0); }},{"Selections: Sort (Case Sensitive)","",[]{ Application::instance().permuteSelections(1); }},{"Selections: Reverse","",[]{ Application::instance().permuteSelections(2); }},{"Selections: Unique","",[]{ Application::instance().permuteSelections(3); }},{"Selections: Shuffle","",[]{ Application::instance().permuteSelections(4); }}},
         {{"Select All","Ctrl+A",[]{ Application::instance().commandSelectAll(); }},{"Expand Selection to Line","Ctrl+L",[]{ Application::instance().expandSelectionToLine(); }},{"Expand Selection to Word","Ctrl+D",[]{ Application::instance().expandSelectionToWord(); }},{"Expand Selection to Brackets","Ctrl+Shift+M",[]{ Application::instance().expandSelectionToBrackets(); }},{"Expand Selection to Indentation","",[]{ Application::instance().expandSelectionToIndentation(); }},{"Expand Selection to Scope","Ctrl+Shift+Space",[]{ Application::instance().expandSelectionToScope(); }},{"","",nullptr,true},{"Split into Lines","Ctrl+Shift+L",[]{ Application::instance().splitSelectionIntoLines(); }},{"Single Selection","Escape",[]{ Application::instance().singleSelection(); }},{"","",nullptr,true},{"Add Previous Line","Ctrl+Alt+Up",[]{ Application::instance().addPreviousLine(); }},{"Add Next Line","Ctrl+Alt+Down",[]{ Application::instance().addNextLine(); }}},
         {{"Find...","Ctrl+F",[]{ Application::instance().commandFind(); }},{"Find Next","F3",[]{ Application::instance().findNext(); }},{"Find Previous","Shift+F3",[]{ Application::instance().findPrevious(); }},{"Find All","Alt+F3",[]{ Application::instance().findAllSelect(); }},{"","",nullptr,true},{"Replace...","Ctrl+H",[]{ Application::instance().commandReplace(); }},{"","",nullptr,true},{"Replace Next","Ctrl+Shift+H",[]{ Application::instance().replaceNext(); }},{"","",nullptr,true},{"Quick Find","Ctrl+F3",[]{ Application::instance().findUnder(true); }},{"Quick Find All","Alt+F3",[]{ Application::instance().findAllUnder(); }},{"Quick Add Next","Ctrl+D",[]{ Application::instance().expandSelectionToWord(); }},{"Quick Skip Next","Ctrl+K Ctrl+D",[]{ Application::instance().quickSkipNext(); }},{"","",nullptr,true},{"Use Selection for Find","Ctrl+E",[]{ Application::instance().useSelectionForFind(); }},{"Use Selection for Replace","Ctrl+Shift+E",[]{ Application::instance().useSelectionForReplace(); }},{"","",nullptr,true},{"Find in Files...","Ctrl+Shift+F",[]{ Application::instance().commandFindInFiles(); }},{"Next Result","F4",[]{ Application::instance().nextResult(); }},{"Previous Result","Shift+F4",[]{ Application::instance().previousResult(); }}},
-        {{"Toggle Side Bar","Ctrl+K Ctrl+B",[]{ Application::instance().toggleSidebar(); }},{"Toggle Minimap","",[]{ Application::instance().toggleMinimap(); }},{"Hide Tabs","",[]{ Application::instance().toggleTabs(); }},{"Hide Status Bar","",[]{ Application::instance().toggleStatusBar(); }},{"","",nullptr,true},{"Show Console","Ctrl+`",[]{ Application::instance().toggleConsole(); }},{"","",nullptr,true},{"Word Wrap","Alt+Z",[]{ Application::instance().toggleWordWrap(); }},{"","",nullptr,true},{"Enter Full Screen","F11",[]{ Application::instance().toggleFullscreen(); }},{"Enter Distraction Free Mode","Shift+F11",[]{ Application::instance().toggleDistractionFree(); }},{"","",nullptr,true},{"Syntax...","",[]{ Application::instance().openSyntaxPicker(); }},{"Layout: Single","Alt+Shift+1",[]{ Application::instance().setLayoutColumns(1); }},{"Layout: Columns 2","Alt+Shift+2",[]{ Application::instance().setLayoutColumns(2); }},{"Layout: Columns 3","Alt+Shift+3",[]{ Application::instance().setLayoutColumns(3); }},{"Layout: Columns 4","Alt+Shift+4",[]{ Application::instance().setLayoutColumns(4); }},{"","",nullptr,true},{"New Group","Ctrl+K Ctrl+Up",[]{ Application::instance().newGroup(); }},{"Close Group","Ctrl+K Ctrl+Down",[]{ Application::instance().closeGroup(); }},{"Focus Next Group","Ctrl+K Ctrl+Right",[]{ Application::instance().focusNeighboringGroup(true); }},{"Focus Previous Group","Ctrl+K Ctrl+Left",[]{ Application::instance().focusNeighboringGroup(false); }},{"Move File to Next Group","Ctrl+K Ctrl+Shift+Right",[]{ Application::instance().moveFileToNeighboringGroup(true); }},{"Move File to Previous Group","Ctrl+K Ctrl+Shift+Left",[]{ Application::instance().moveFileToNeighboringGroup(false); }},{"","",nullptr,true},{"Indentation...","",[]{ Application::instance().openIndentationPicker(); }},{"","",nullptr,true},{"Line Endings: Windows","",[]{ Application::instance().convertLineEndings(true); }},{"Line Endings: Unix","",[]{ Application::instance().convertLineEndings(false); }},{"","",nullptr,true},{"Ruler: None","",[]{ Application::instance().setRuler(0); }},{"Ruler: 70","",[]{ Application::instance().setRuler(70); }},{"Ruler: 72","",[]{ Application::instance().setRuler(72); }},{"Ruler: 78","",[]{ Application::instance().setRuler(78); }},{"Ruler: 80","",[]{ Application::instance().setRuler(80); }},{"Ruler: 100","",[]{ Application::instance().setRuler(100); }},{"Ruler: 120","",[]{ Application::instance().setRuler(120); }},{"","",nullptr,true},{"Spell Check","F6",[]{ Application::instance().toggleSpellCheck(); }},{"Next Misspelling","Ctrl+F6",[]{ Application::instance().nextMisspelling(); }},{"Previous Misspelling","Ctrl+Shift+F6",[]{ Application::instance().previousMisspelling(); }},{"Spelling Suggestions...","",[]{ Application::instance().openSpellSuggestions(); }},{"Add Word to Dictionary","",[]{ Application::instance().addWordToDictionary(); }},{"Dictionary...","",[]{ Application::instance().openDictionaryPicker(); }},{"","",nullptr,true},{"Word Wrap Column: Automatic","",[]{ Application::instance().setWrapColumn(0); }},{"Word Wrap Column: 70","",[]{ Application::instance().setWrapColumn(70); }},{"Word Wrap Column: 72","",[]{ Application::instance().setWrapColumn(72); }},{"Word Wrap Column: 78","",[]{ Application::instance().setWrapColumn(78); }},{"Word Wrap Column: 80","",[]{ Application::instance().setWrapColumn(80); }},{"Word Wrap Column: 100","",[]{ Application::instance().setWrapColumn(100); }},{"Word Wrap Column: 120","",[]{ Application::instance().setWrapColumn(120); }}},
+        {{"Toggle Side Bar","Ctrl+K Ctrl+B",[]{ Application::instance().toggleSidebar(); }},{"Focus Side Bar","Ctrl+0",[]{ Application::instance().focusSidebar(); }},{"Toggle Open Files","",[]{ Application::instance().toggleOpenFiles(); }},{"Toggle Menu","",[]{ Application::instance().toggleMenuBar(); }},{"Toggle Hex View","",[]{ Application::instance().toggleHexView(); }},{"Vi Mode","",[]{ Application::instance().toggleViMode(); }},{"Toggle Minimap","",[]{ Application::instance().toggleMinimap(); }},{"Hide Tabs","",[]{ Application::instance().toggleTabs(); }},{"Hide Status Bar","",[]{ Application::instance().toggleStatusBar(); }},{"","",nullptr,true},{"Show Console","Ctrl+`",[]{ Application::instance().toggleConsole(); }},{"","",nullptr,true},{"Word Wrap","Alt+Z",[]{ Application::instance().toggleWordWrap(); }},{"","",nullptr,true},{"Enter Full Screen","F11",[]{ Application::instance().toggleFullscreen(); }},{"Enter Distraction Free Mode","Shift+F11",[]{ Application::instance().toggleDistractionFree(); }},{"","",nullptr,true},{"Syntax...","",[]{ Application::instance().openSyntaxPicker(); }},{"Layout: Single","Alt+Shift+1",[]{ Application::instance().setLayoutColumns(1); }},{"Layout: Columns 2","Alt+Shift+2",[]{ Application::instance().setLayoutColumns(2); }},{"Layout: Columns 3","Alt+Shift+3",[]{ Application::instance().setLayoutColumns(3); }},{"Layout: Columns 4","Alt+Shift+4",[]{ Application::instance().setLayoutColumns(4); }},{"","",nullptr,true},{"New Group","Ctrl+K Ctrl+Up",[]{ Application::instance().newGroup(); }},{"Close Group","Ctrl+K Ctrl+Down",[]{ Application::instance().closeGroup(); }},{"Focus Next Group","Ctrl+K Ctrl+Right",[]{ Application::instance().focusNeighboringGroup(true); }},{"Focus Previous Group","Ctrl+K Ctrl+Left",[]{ Application::instance().focusNeighboringGroup(false); }},{"Move File to Next Group","Ctrl+K Ctrl+Shift+Right",[]{ Application::instance().moveFileToNeighboringGroup(true); }},{"Move File to Previous Group","Ctrl+K Ctrl+Shift+Left",[]{ Application::instance().moveFileToNeighboringGroup(false); }},{"","",nullptr,true},{"Indentation...","",[]{ Application::instance().openIndentationPicker(); }},{"","",nullptr,true},{"Line Endings: Windows","",[]{ Application::instance().convertLineEndings(true); }},{"Line Endings: Unix","",[]{ Application::instance().convertLineEndings(false); }},{"","",nullptr,true},{"Ruler: None","",[]{ Application::instance().setRuler(0); }},{"Ruler: 70","",[]{ Application::instance().setRuler(70); }},{"Ruler: 72","",[]{ Application::instance().setRuler(72); }},{"Ruler: 78","",[]{ Application::instance().setRuler(78); }},{"Ruler: 80","",[]{ Application::instance().setRuler(80); }},{"Ruler: 100","",[]{ Application::instance().setRuler(100); }},{"Ruler: 120","",[]{ Application::instance().setRuler(120); }},{"","",nullptr,true},{"Spell Check","F6",[]{ Application::instance().toggleSpellCheck(); }},{"Next Misspelling","Ctrl+F6",[]{ Application::instance().nextMisspelling(); }},{"Previous Misspelling","Ctrl+Shift+F6",[]{ Application::instance().previousMisspelling(); }},{"Spelling Suggestions...","",[]{ Application::instance().openSpellSuggestions(); }},{"Add Word to Dictionary","",[]{ Application::instance().addWordToDictionary(); }},{"Dictionary...","",[]{ Application::instance().openDictionaryPicker(); }},{"","",nullptr,true},{"Word Wrap Column: Automatic","",[]{ Application::instance().setWrapColumn(0); }},{"Word Wrap Column: 70","",[]{ Application::instance().setWrapColumn(70); }},{"Word Wrap Column: 72","",[]{ Application::instance().setWrapColumn(72); }},{"Word Wrap Column: 78","",[]{ Application::instance().setWrapColumn(78); }},{"Word Wrap Column: 80","",[]{ Application::instance().setWrapColumn(80); }},{"Word Wrap Column: 100","",[]{ Application::instance().setWrapColumn(100); }},{"Word Wrap Column: 120","",[]{ Application::instance().setWrapColumn(120); }}},
         {{"Goto Anything...","Ctrl+P",[]{ Application::instance().commandGotoAnything(); }},{"Goto Symbol...","Ctrl+R",[]{ Application::instance().commandGotoSymbol(); }},{"Goto Line...","Ctrl+G",[]{ Application::instance().commandGotoLine(); }},{"Goto Word...","Ctrl+;",[]{ Application::instance().commandGotoWord(); }},{"","",nullptr,true},{"Jump Back","Alt+-",[]{ Application::instance().jumpBack(); }},{"Jump Forward","Alt+Shift+-",[]{ Application::instance().jumpForward(); }},{"","",nullptr,true},{"Next Bookmark","F2",[]{ Application::instance().nextBookmark(); }},{"Previous Bookmark","Shift+F2",[]{ Application::instance().prevBookmark(); }},{"Toggle Bookmark","Ctrl+F2",[]{ Application::instance().toggleBookmark(); }},{"Clear All Bookmarks","Ctrl+Shift+F2",[]{ Application::instance().clearBookmarks(); }},{"Next Modification","Ctrl+.",[]{ Application::instance().nextModification(); }},{"Previous Modification","Ctrl+,",[]{ Application::instance().previousModification(); }},{"","",nullptr,true},{"Goto Symbol in Project...","Ctrl+Shift+R",[]{ Application::instance().commandGotoSymbolInProject(); }},{"Goto Definition...","F12",[]{ Application::instance().gotoDefinition(); }},{"Goto Reference...","Shift+F12",[]{ Application::instance().gotoReference(); }},{"","",nullptr,true},{"Jump to Matching Bracket","Ctrl+M",[]{ Application::instance().jumpToMatchingBracket(); }},{"Scroll to Selection","Ctrl+K Ctrl+C",[]{ Application::instance().showAtCenter(); }},{"","",nullptr,true},{"Next File","Ctrl+PageDown",[]{ Application::instance().nextTab(); }},{"Previous File","Ctrl+PageUp",[]{ Application::instance().previousTab(); }},{"Switch Header/Implementation","Alt+O",[]{ Application::instance().switchHeaderImplementation(); }}},
         {{"Command Palette...","Ctrl+Shift+P",[]{ Application::instance().commandPalette(); }},{"Snippets...","",[]{ Application::instance().openSnippetPicker(); }},{"","",nullptr,true},{"New Plugin...","",[]{ Application::instance().newPlugin(); }},{"New Snippet...","",[]{ Application::instance().newSnippet(); }},{"New Syntax...","",[]{ Application::instance().newSyntax(); }},{"New Build System...","",[]{ Application::instance().newBuildSystem(); }},{"View Package File...","",[]{ Application::instance().openPackageFilePicker(); }},{"","",nullptr,true},{"Build","Ctrl+B",[]{ Application::instance().runBuild(); }},{"Build With...","Ctrl+Shift+B",[]{ Application::instance().openBuildPicker(); }},{"Cancel Build","Ctrl+Break",[]{ Application::instance().cancelBuild(); }},{"","",nullptr,true},{"Record Macro","Ctrl+Q",[]{ Application::instance().toggleMacroRecording(); }},{"Playback Macro","Ctrl+Shift+Q",[]{ Application::instance().playMacro(); }},{"Save Macro","",[]{ Application::instance().saveMacro(); }},{"Save Macro As...","",[]{ Application::instance().saveMacroAs(); }},{"Run Macro File...","",[]{ Application::instance().runMacroFile(""); }}},
         {{"Settings","",[]{ Application::instance().openSettingsSplit(); }},{"Settings - User","",[]{ Application::instance().openSettingsFile(); }},{"Import Vim Settings","",[]{ Application::instance().importVimSettings(false); }},{"Import Neovim Settings","",[]{ Application::instance().importVimSettings(true); }},{"","",nullptr,true},{"Key Bindings","",[]{ Application::instance().openKeyBindingsFile(); }},{"Mouse Bindings","",[]{ Application::instance().openMouseBindings(); }},{"Browse Packages...","",[]{ Application::instance().browsePackages(); }},{"File Associations...","",[]{ Application::instance().showFileAssociations(); }},{"Select Color Scheme...","",[]{ Application::instance().openColorSchemePicker(); }},{"Customize Color Scheme","",[]{ Application::instance().customizeColorScheme(); }},{"Increase Font Size","Ctrl+=",[]{ Application::instance().changeFontSize(1); }},{"Decrease Font Size","Ctrl+-",[]{ Application::instance().changeFontSize(-1); }},{"Reset Font Size","",[]{ Application::instance().resetFontSize(); }}},
-        {{"Open Project...","",[]{ Application::instance().openProject(); }},{"Switch Project...","Alt+Shift+P",[]{ Application::instance().openRecentProjectPicker(); }},{"Save Project As...","",[]{ Application::instance().saveProjectAs(); }},{"Close Project","",[]{ Application::instance().closeProject(); }},{"Edit Project","",[]{ Application::instance().editProject(); }},{"","",nullptr,true},{"Add Folder to Project...","",[]{ Application::instance().addFolderDialog(); }},{"Remove all Folders from Project","",[]{ Application::instance().closeFolder(); }},{"Refresh Folders","",[]{ Application::instance().refreshFolder(); }}},
-        {{"Documentation","",[]{ Application::instance().openDocumentation(); }},{"Report a Bug","",[]{ Application::instance().reportBug(); }},{"","",nullptr,true},{"About Moreno Text","",[]{ Application::instance().showAbout(); }}},
+        {{"Open Project...","",[]{ Application::instance().openProject(); }},{"Switch Project...","Alt+Shift+P",[]{ Application::instance().openRecentProjectPicker(); }},{"Save Project As...","",[]{ Application::instance().saveProjectAs(); }},{"Close Project","",[]{ Application::instance().closeProject(); }},{"","",nullptr,true},{"Open Workspace...","",[]{ Application::instance().workspaceDialog(false); }},{"Save Workspace As...","",[]{ Application::instance().workspaceDialog(true); }},{"Close Workspace","",[]{ Application::instance().closeWorkspace(); }},{"","",nullptr,true},{"Edit Project","",[]{ Application::instance().editProject(); }},{"","",nullptr,true},{"Add Folder to Project...","",[]{ Application::instance().addFolderDialog(); }},{"Remove all Folders from Project","",[]{ Application::instance().closeFolder(); }},{"Refresh Folders","",[]{ Application::instance().refreshFolder(); }}},
+        {{"Documentation","",[]{ Application::instance().openDocumentation(); }},{"Report a Bug","",[]{ Application::instance().reportBug(); }},{"Indexing Status...","",[]{ Application::instance().openIndexStatus(); }},{"","",nullptr,true},{"About Moreno Text","",[]{ Application::instance().showAbout(); }}},
     };
-    // Group long menus into flyouts the way Sublime does, then drop separators that end up between two flyouts.
+    // Group long menus into flyouts, then drop separators that end up between two flyouts.
     auto& edit = submenus_[1];
     nestMenuItems(edit, "Swap Line Up", "Join Lines", "Line");
     nestMenuItems(edit, "Insert Line Before", "Transpose", "Text");
@@ -86,7 +88,24 @@ void Titlebar::buildMenu() {
     indentKids.push_back(leaf("Convert Indentation to Spaces", [] { Application::instance().convertIndentationMenu(true); }));
     indentKids.push_back(leaf("Convert Indentation to Tabs", [] { Application::instance().convertIndentationMenu(false); }));
     replaceItem(view, "Indentation...", group("Indentation", std::move(indentKids)));
+    auto insertAfter = [](std::vector<TitlebarMenuItem>& list, const std::string& label, TitlebarMenuItem item) {
+        for (size_t i = 0; i < list.size(); ++i) if (list[i].label == label) { list.insert(list.begin() + static_cast<std::ptrdiff_t>(i) + 1, std::move(item)); return; }
+    };
+    auto keyed = [&](const std::string& label, const std::string& keys, std::function<void()> fn) { TitlebarMenuItem it = leaf(label, std::move(fn)); it.shortcut = keys; return it; };
+    insertAfter(submenus_[2], "Expand Selection to Word", leaf("Expand Selection to Block", [] { Application::instance().expandSelectionToBlock(); }));
+    insertAfter(submenus_[2], "Expand Selection to Word", leaf("Expand Selection to Paragraph", [] { Application::instance().expandSelectionToParagraph(); }));
+    insertAfter(submenus_[2], "Expand Selection to Line", leaf("Expand Selection to Line Upward", [] { Application::instance().expandSelectionToPreviousLine(); }));
+    insertAfter(submenus_[5], "Previous File", keyed("Previous File in Stack", "Ctrl+Shift+Tab", [] { Application::instance().stepTabStack(-1); Application::instance().endTabStack(); }));
+    insertAfter(submenus_[5], "Previous File", keyed("Next File in Stack", "Ctrl+Tab", [] { Application::instance().stepTabStack(1); Application::instance().endTabStack(); }));
+    insertAfter(submenus_[6], "View Package File...", keyed("Show Scope Name", "Ctrl+Alt+Shift+P", [] { Application::instance().showScopeName(); }));
+    insertAfter(submenus_[7], "Settings - User", leaf("Settings - Syntax Specific", [] { Application::instance().openSyntaxSettings(); }));
+    insertAfter(submenus_[7], "Customize Color Scheme", leaf("Font...", [] { Application::instance().openFontPicker(); }));
+    insertAfter(view, "Toggle Side Bar", leaf("Reveal in Side Bar", [] { Application::instance().revealInSidebar(); }));
+    nestMenuItems(view, "Reveal in Side Bar", "Toggle Open Files", "Side Bar");
+    insertAfter(submenus_[6], "Cancel Build", leaf("Save All on Build", [] { Application::instance().toggleSaveAllOnBuild(); }));
+    insertAfter(submenus_[6], "Cancel Build", leaf("Show Build Results", [] { Application::instance().showBuildResults(); }));
     for (auto& item : edit) {
+        if (item.label == "Mark") insertAfter(item.children, "Swap with Mark", leaf("Clear Mark", [] { Application::instance().clearMark(); }));
         if (item.label != "Code Folding") continue;
         for (int level = 4; level <= 9; ++level) item.children.push_back(leaf("Fold Level " + std::to_string(level), [level] { Application::instance().foldByLevel(level); }));
     }
@@ -207,6 +226,7 @@ const std::vector<TitlebarMenuItem>* Titlebar::currentFlyout() const {
         TitlebarMenuItem sep; sep.separator = true;
         recentFlyout_.push_back(sep);
         recentFlyout_.push_back({"Reopen Closed File", "Ctrl+Shift+T", [] { Application::instance().reopenClosedTab(); }});
+        recentFlyout_.push_back({"Remove Deleted", "", [] { Application::instance().removeDeletedRecentFiles(); }});
         recentFlyout_.push_back({"Clear Items", "", [] { Application::instance().clearRecentFiles(); }});
         return &recentFlyout_;
     }
@@ -233,24 +253,21 @@ int Titlebar::flyoutFirstRow(size_t count) {
 static float flyoutWidth(FontAtlas& font, const std::vector<TitlebarMenuItem>& items) {
     float w = 180.f;
     for (auto& item : items) {
-        float iw = font.measureText(item.label) + 48.f;
+        float iw = font.measureText(item.label) + 54.f;
         if (!item.shortcut.empty()) iw += font.measureText(item.shortcut) + 36.f;
         w = std::max(w, iw);
     }
-    return w;
+    return std::ceil(w);
 }
 
-static void flushSolid(std::vector<float>& v) {
-    if (v.empty()) return;
-    GLRenderer::setDrawMode(2);
-    glBindVertexArray(gl_vao());
-    glBindBuffer(GL_ARRAY_BUFFER, gl_vbo());
-    glBufferData(GL_ARRAY_BUFFER, v.size() * sizeof(float), v.data(), GL_DYNAMIC_DRAW);
-    glBindTexture(GL_TEXTURE_2D, 0);
-    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(v.size() / 8));
-    glBindVertexArray(0);
-    GLRenderer::setDrawMode(0);
-    v.clear();
+static std::vector<PopupRow> menuRows(const std::vector<TitlebarMenuItem>& items) {
+    std::vector<PopupRow> rows;
+    rows.reserve(items.size());
+    for (const auto& item : items) {
+        bool opens = item.submenu >= 0 || !item.children.empty() || item.shortcut == ">";
+        rows.push_back({item.label, opens ? std::string() : item.shortcut, item.separator, item.action || opens, !item.separator && item.children.empty() && Application::instance().menuChecked(item.label), opens});
+    }
+    return rows;
 }
 
 void Titlebar::getMenuBounds(float& x, float& y, float& w, float& h) const {
@@ -258,11 +275,11 @@ void Titlebar::getMenuBounds(float& x, float& y, float& w, float& h) const {
     y = height_;
     float itemH = 24.f;
     w = 150.f;
-    h = 2.f + static_cast<float>(menuItems_.size()) * itemH;
+    h = 4.f + static_cast<float>(menuItems_.size()) * itemH;
     if (submenuOpen_ >= 0 && submenuOpen_ < static_cast<int>(submenus_.size())) {
         w = 480.f;
         float sy = 2.f + static_cast<float>(submenuOpen_) * itemH;
-        float sh = sy + 2.f + static_cast<float>(submenus_[submenuOpen_].size()) * itemH;
+        float sh = sy + 4.f + static_cast<float>(submenus_[submenuOpen_].size()) * itemH;
         if (sh > h) h = sh;
     }
 }
@@ -276,22 +293,19 @@ void Titlebar::getMenuPopupBounds(FontAtlas& font, float& x, float& y, float& w,
         minY = std::min(minY, submenuRect.y);
         maxX = std::max(maxX, submenuRect.x + submenuRect.w);
         maxY = std::max(maxY, submenuRect.y + submenuRect.h);
-        if (const auto* fly = currentFlyout()) {
-            int rw = static_cast<int>(flyoutWidth(font, *fly));
-            int rh = 2 + flyoutRows(fly->size()) * 24 + 1;
-            int rx = submenuRect.x + submenuRect.w + 2;
-            int ry = submenuRect.y + 2 + submenuHovered_ * 24;
-            if (rx + rw > 32000 - 4) rx = submenuRect.x - rw - 2;
-            minX = std::min(minX, rx);
-            minY = std::min(minY, ry);
-            maxX = std::max(maxX, rx + rw);
-            maxY = std::max(maxY, ry + rh);
+        SDL_Rect flyout{};
+        if (getMenuFlyoutRect(font, flyout)) {
+            minX = std::min(minX, flyout.x);
+            minY = std::min(minY, flyout.y);
+            maxX = std::max(maxX, flyout.x + flyout.w);
+            maxY = std::max(maxY, flyout.y + flyout.h);
         }
     }
-    x = static_cast<float>(minX) - 3.f;
-    y = height_ + static_cast<float>(minY) - 3.f;
-    w = static_cast<float>(maxX - minX) + 6.f;
-    h = static_cast<float>(maxY - minY) + 6.f;
+    const float margin = isSinglePanelMenu() ? 0.f : 3.f;
+    x = static_cast<float>(minX) - margin;
+    y = height_ + static_cast<float>(minY) - margin;
+    w = static_cast<float>(maxX - minX) + margin * 2.f;
+    h = static_cast<float>(maxY - minY) + margin * 2.f;
 }
 
 bool Titlebar::getMenuFlyoutRect(FontAtlas& font, SDL_Rect& rect) const {
@@ -299,8 +313,21 @@ bool Titlebar::getMenuFlyoutRect(FontAtlas& font, SDL_Rect& rect) const {
     getMenuPanelRects(font, 32000, 32000, mainRect, submenuRect, hasSubmenu);
     const auto* fly = currentFlyout();
     if (!hasSubmenu || !fly) return false;
-    rect = {submenuRect.x + submenuRect.w + 2, submenuRect.y + 2 + submenuHovered_ * 24, static_cast<int>(flyoutWidth(font, *fly)) + 1, 2 + flyoutRows(fly->size()) * 24 + 1};
+    rect = {submenuRect.x + submenuRect.w + 2, submenuRect.y + 2 + submenuHovered_ * 24, static_cast<int>(flyoutWidth(font, *fly)) + 1, 4 + flyoutRows(fly->size()) * 24 + 1};
     return true;
+}
+
+// Every open menu panel, measured from the corner of the popup that holds them.
+std::vector<SDL_Rect> Titlebar::menuPanelsInPopup(FontAtlas& font) const {
+    float x = 0.f, y = 0.f, w = 0.f, h = 0.f;
+    getMenuPopupBounds(font, x, y, w, h);
+    SDL_Rect mainRect{}, submenuRect{}, flyout{}; bool hasSubmenu = false;
+    getMenuPanelRects(font, 32000, 32000, mainRect, submenuRect, hasSubmenu);
+    std::vector<SDL_Rect> panels = {mainRect, submenuRect};
+    if (getMenuFlyoutRect(font, flyout)) panels.push_back(flyout);
+    panels.erase(std::remove_if(panels.begin(), panels.end(), [](const SDL_Rect& r) { return r.w <= 0 || r.h <= 0; }), panels.end());
+    for (SDL_Rect& r : panels) { r.x -= static_cast<int>(x); r.y -= static_cast<int>(y - height_); }
+    return panels;
 }
 
 void Titlebar::getMenuPanelRects(FontAtlas& font, int windowW, int windowH, SDL_Rect& mainRect, SDL_Rect& submenuRect, bool& hasSubmenu) const {
@@ -308,10 +335,10 @@ void Titlebar::getMenuPanelRects(FontAtlas& font, int windowW, int windowH, SDL_
     for (auto& item : menuItems_) {
         float w = font.measureText(item.label);
         if (!item.shortcut.empty()) w += font.measureText(item.shortcut) + 24.f;
-        if (w + 32.f > maxW) maxW = w + 32.f;
+        if (w + 46.f > maxW) maxW = std::ceil(w + 46.f);
     }
     float itemH = 24.f;
-    float ddW = maxW, ddH = 2.f + static_cast<float>(menuItems_.size()) * itemH;
+    float ddW = maxW, ddH = 4.f + static_cast<float>(menuItems_.size()) * itemH;
     mainRect = {0, 0, static_cast<int>(ddW + 1.f), static_cast<int>(ddH + 1.f)};
     if (barMode_) { ddW = -2.f; mainRect = {static_cast<int>(barAnchorX_), 0, 0, 0}; }
     hasSubmenu = submenuOpen_ >= 0 && submenuOpen_ < static_cast<int>(submenus_.size());
@@ -322,11 +349,11 @@ void Titlebar::getMenuPanelRects(FontAtlas& font, int windowW, int windowH, SDL_
     for (auto& item : sm) {
         float w = font.measureText(item.label);
         if (!item.shortcut.empty()) w += font.measureText(item.shortcut) + 36.f;
-        if (w + 48.f > sw) sw = w + 48.f;
+        if (w + 54.f > sw) sw = std::ceil(w + 54.f);
     }
     float sx = ddW + 2.f, sy = 2.f + submenuOpen_ * itemH;
     if (barMode_) { sx = barAnchorX_; sy = 0.f; }
-    float maxH = windowH * 0.8f, sh = 2.f + sm.size() * itemH;
+    float maxH = windowH - 16.f, sh = 4.f + sm.size() * itemH;
     if (sy + sh > windowH - 8.f) sy = windowH - sh - 8.f;
     if (sh > maxH) sh = maxH;
     if (windowW < 30000 && sx + sw > windowW - 4.f) sx = -sw - 2.f;
@@ -349,13 +376,13 @@ void Titlebar::drawMenuPopup(FontAtlas& font, float ox, float oy) {
     for (auto& item : menuItems_) {
         float w = font.measureText(item.label);
         if (!item.shortcut.empty()) w += font.measureText(item.shortcut) + 24.f;
-        if (w + 32.f > maxW) maxW = w + 32.f;
+        if (w + 46.f > maxW) maxW = std::ceil(w + 46.f);
     }
     float ddX = -ox, ddY = height_ - oy;
     float itemH = 24.f;
     int visibleCount = (int)menuItems_.size();
     float arrowH = 0.f;
-    float ddW = maxW, ddH = 2.f + visibleCount * itemH + arrowH * 2.f;
+    float ddW = maxW, ddH = 4.f + visibleCount * itemH + arrowH * 2.f;
     if (barMode_) {   // no vertical list: a zero-size anchor placed so the dropdown lands right under its bar label
         ddW = -2.f; ddH = 0.f; visibleCount = 0;
         ddX = barAnchorX_ - ox; ddY = height_ - oy - 2.f - static_cast<float>(std::max(0, submenuOpen_)) * itemH;
@@ -363,35 +390,13 @@ void Titlebar::drawMenuPopup(FontAtlas& font, float ox, float oy) {
     lastMenuX_ = ddX + ox; lastMenuY_ = ddY + oy; lastMenuW_ = ddW; lastMenuH_ = ddH;
     lastHasSubmenu_ = false; lastSubmenuW_ = 0.f; lastSubmenuH_ = 0.f;
     lastHasRecent_ = false; lastRecentW_ = 0.f; lastRecentH_ = 0.f;
-    std::vector<float> v;
-    auto ar = [&](float x0,float y0,float x1,float y1,float r,float g,float b,float a) {
-        v.insert(v.end(),{x0,y0,0,0,r,g,b,a, x0,y1,0,0,r,g,b,a, x1,y1,0,0,r,g,b,a, x0,y0,0,0,r,g,b,a, x1,y1,0,0,r,g,b,a, x1,y0,0,0,r,g,b,a});
+    const bool windowed = ox != 0.f || oy != 0.f;
+    auto list = [&](float x, float y, float w, int hover, int first, int visible, const std::vector<TitlebarMenuItem>& items) {
+        PopupListView view;
+        view.x = x; view.y = y; view.w = w; view.rowH = itemH; view.hover = hover; view.first = first; view.visible = visible; view.windowed = windowed; view.framed = !isSinglePanelMenu(); view.textX = 26.f;
+        drawPopupList(font, view, menuRows(items));
     };
-    if (!barMode_) {
-    ar(ddX, ddY, ddX + ddW, ddY + ddH, UIC(0.17f, 0.17f, 0.20f), 0.98f);
-    ar(ddX, ddY, ddX + ddW, ddY + 1, UIC(0.30f, 0.30f, 0.35f), 1.f);
-    }
-    if (!barMode_ && menuHovered_ >= menuScroll_ && menuHovered_ < menuScroll_ + visibleCount && !menuItems_[menuHovered_].separator)
-        ar(ddX + 2, ddY + arrowH + 2 + (menuHovered_ - menuScroll_) * itemH, ddX + ddW - 2, ddY + arrowH + 2 + (menuHovered_ - menuScroll_ + 1) * itemH, UIC(0.25f, 0.30f, 0.45f), 1.f);
-    flushSolid(v);
-    glEnable(GL_SCISSOR_TEST);
-    GLRenderer::scissor((int)ddX, wh - (int)(ddY + ddH + 4), (int)std::max(0.f, ddW), (int)(ddH + 4));
-    for (int i = menuScroll_; i < menuScroll_ + visibleCount && i < (int)menuItems_.size(); ++i) {
-        auto& item = menuItems_[i];
-        float rowY = ddY + arrowH + 2 + (i - menuScroll_) * itemH;
-        float iy = rowY + 4.f;
-        if (item.separator) {
-            ar(ddX + 8, rowY + 11, ddX + ddW - 8, rowY + 12, UIC(0.3f, 0.3f, 0.33f), 1.f);
-            flushSolid(v);
-            continue;
-        }
-        float ib = (menuHovered_ == i) ? 1.f : 0.88f;
-        if (!item.action && item.submenu < 0 && !item.separator) ib = 0.4f;
-        font.drawText(item.label, ddX + 12.f, iy, ib, ib, ib, 1.f);
-        if (!item.shortcut.empty())
-            font.drawText(item.shortcut, ddX + ddW - font.measureText(item.shortcut) - 12.f, iy, 0.5f, 0.5f, 0.55f, 1.f);
-    }
-    glDisable(GL_SCISSOR_TEST);
+    if (!barMode_) list(ddX, ddY, ddW, menuHovered_, menuScroll_, visibleCount, menuItems_);
     if (submenuOpen_ >= 0 && submenuOpen_ < (int)submenus_.size()) {
         auto& sm = submenus_[submenuOpen_];
         float sx = ddX + ddW + 2.f, sy = ddY + 2.f + submenuOpen_ * itemH;
@@ -399,40 +404,24 @@ void Titlebar::drawMenuPopup(FontAtlas& font, float ox, float oy) {
         for (auto& item : sm) {
             float w = font.measureText(item.label);
             if (!item.shortcut.empty()) w += font.measureText(item.shortcut) + 36.f;
-            if (w + 48.f > sw) sw = w + 48.f;
+            if (w + 54.f > sw) sw = std::ceil(w + 54.f);
         }
-        float sh = 2.f + static_cast<float>(sm.size()) * itemH;
+        float sh = 4.f + static_cast<float>(sm.size()) * itemH;
         bool popupLocal = ox != 0.f || oy != 0.f;
         if (!popupLocal) {
-            float maxH = wh * 0.8f;
+            float maxH = wh - 16.f;
             if (sy + sh > wh - 8.f) sy = wh - sh - 8.f;
             if (sh > maxH) sh = maxH;
             if (sx + sw > ww - 4.f) sx = ddX - sw - 2.f;
         }
         lastHasSubmenu_ = true; lastSubmenuX_ = sx + ox; lastSubmenuY_ = sy + oy; lastSubmenuW_ = sw; lastSubmenuH_ = sh;
-        v.clear();
-        ar(sx, sy, sx + sw, sy + sh, UIC(0.17f, 0.17f, 0.20f), 0.98f);
         if (submenuHovered_ >= (int)sm.size() || (submenuHovered_ >= 0 && sm[submenuHovered_].separator))
             submenuHovered_ = -1;
-        if (submenuHovered_ >= 0 && submenuHovered_ < (int)sm.size())
-            ar(sx + 2, sy + 2 + submenuHovered_ * itemH, sx + sw - 2, sy + 2 + (submenuHovered_ + 1) * itemH, UIC(0.25f, 0.30f, 0.45f), 1.f);
-        flushSolid(v);
-        glEnable(GL_SCISSOR_TEST);
-        GLRenderer::scissor((int)sx, wh - (int)(sy + sh), (int)sw, (int)sh);
-        for (int i = 0; i < (int)sm.size(); ++i) {
-            auto& item = sm[i];
-            float iy = sy + 6.f + i * itemH;
-            if (item.separator) { v.clear(); ar(sx + 8, sy + 13.f + i * itemH, sx + sw - 8, sy + 14.f + i * itemH, UIC(0.3f, 0.3f, 0.33f), 1.f); flushSolid(v); continue; }
-            float b = (submenuHovered_ == i) ? 1.f : 0.78f;
-            if (!item.action && !item.separator && !opensFlyout(item)) b = 0.4f;
-            font.drawText(item.label, sx + 12.f, iy, b, b, b, 1.f);
-            if (!item.shortcut.empty()) font.drawText(item.shortcut, sx + sw - font.measureText(item.shortcut) - 12.f, iy, 0.5f, 0.5f, 0.55f, 1.f);
-        }
-        glDisable(GL_SCISSOR_TEST);
+        list(sx, sy, sw, submenuHovered_, 0, std::max(1, static_cast<int>((sh - 2.f) / itemH)), sm);
         if (const auto* fly = currentFlyout()) {
             float rx = sx + sw + 2.f, ry = sy + 2.f + submenuHovered_ * itemH;
             int first = flyoutFirstRow(fly->size()), rows = flyoutRows(fly->size());
-            float rw = flyoutWidth(font, *fly), rh = 2.f + static_cast<float>(rows) * itemH;
+            float rw = flyoutWidth(font, *fly), rh = 4.f + static_cast<float>(rows) * itemH;
             bool popupLocal = ox != 0.f || oy != 0.f;
             if (!popupLocal) {
                 if (rx + rw > ww - 4.f) rx = sx - rw - 2.f;
@@ -441,26 +430,7 @@ void Titlebar::drawMenuPopup(FontAtlas& font, float ox, float oy) {
             lastHasRecent_ = true; lastRecentX_ = rx + ox; lastRecentY_ = ry + oy; lastRecentW_ = rw; lastRecentH_ = rh;
             if (recentHovered_ >= static_cast<int>(fly->size()) || (recentHovered_ >= 0 && (*fly)[recentHovered_].separator)) recentHovered_ = -1;
             if (recentHovered_ >= 0 && (recentHovered_ < first || recentHovered_ >= first + rows)) recentHovered_ = -1;
-            v.clear();
-            ar(rx, ry, rx + rw, ry + rh, UIC(0.17f, 0.17f, 0.20f), 0.98f);
-            ar(rx, ry, rx + rw, ry + 1, UIC(0.30f, 0.30f, 0.35f), 1.f);
-            if (recentHovered_ >= 0)
-                ar(rx + 2, ry + 2 + (recentHovered_ - first) * itemH, rx + rw - 2, ry + 2 + (recentHovered_ - first + 1) * itemH, UIC(0.25f, 0.30f, 0.45f), 1.f);
-            flushSolid(v);
-            for (int row = 0; row < rows; ++row) {
-                int i = first + row;
-                const auto& item = (*fly)[i];
-                if (item.separator) { v.clear(); ar(rx + 8, ry + 13.f + row * itemH, rx + rw - 8, ry + 14.f + row * itemH, UIC(0.3f, 0.3f, 0.33f), 1.f); flushSolid(v); continue; }
-                float b = recentHovered_ == i ? 1.f : 0.78f;
-                if (!item.action && !opensFlyout(item)) b = 0.42f;
-                font.drawText(item.label, rx + 12.f, ry + 6.f + row * itemH, b, b, b, 1.f);
-                if (!item.shortcut.empty()) font.drawText(item.shortcut, rx + rw - font.measureText(item.shortcut) - 12.f, ry + 6.f + row * itemH, 0.5f, 0.5f, 0.55f, 1.f);
-            }
-            if (rows < static_cast<int>(fly->size())) {  // scroll bar
-                float track = rh - 4.f, thumb = std::max(16.f, track * rows / static_cast<float>(fly->size()));
-                float top = ry + 2.f + (track - thumb) * first / static_cast<float>(fly->size() - rows);
-                v.clear(); ar(rx + rw - 5, top, rx + rw - 2, top + thumb, UIC(0.45f, 0.45f, 0.5f), 1.f); flushSolid(v);
-            }
+            list(rx, ry, rw, recentHovered_, first, rows, *fly);
         }
     }
 }
@@ -494,26 +464,22 @@ void Titlebar::updateButtonPositions(int ww) {
 }
 
 void Titlebar::appendSolidRects(std::vector<float>& v) {
+    if (height_ <= 0.f) return;
     auto ar = [&](float x0,float y0,float x1,float y1,float cr,float cg,float cb,float ca) {
         v.insert(v.end(),{x0,y0,0,0,cr,cg,cb,ca, x0,y1,0,0,cr,cg,cb,ca, x1,y1,0,0,cr,cg,cb,ca, x0,y0,0,0,cr,cg,cb,ca, x1,y1,0,0,cr,cg,cb,ca, x1,y0,0,0,cr,cg,cb,ca});
     };
-    ar(0, 0, buttons_[1].x, height_, UiTheme::instance().titleBar.r, UiTheme::instance().titleBar.g, UiTheme::instance().titleBar.b, 1.f);
+    const auto& ui = UiTheme::instance();
+    ar(0, 0, buttons_[3].x + buttons_[3].w, height_, ui.titleBar.r, ui.titleBar.g, ui.titleBar.b, 1.f);
     for (int i = 1; i < 4; ++i) {
-        auto& btn = buttons_[i];
-        if (btn.type == TitlebarButton::CLOSE) {
-            if (btn.hovered) ar(btn.x, btn.y, btn.x+btn.w, btn.y+btn.h, 0.85f, 0.15f, 0.15f, 1.f);
-            else ar(btn.x, btn.y, btn.x+btn.w, btn.y+btn.h, UIC(0.35f, 0.15f, 0.18f), 1.f);
-        } else {
-            float br = btn.hovered ? 0.28f : 0.2f;
-            ar(btn.x, btn.y, btn.x+btn.w, btn.y+btn.h, UIC(br, br, br+0.03f), 1.f);
-        }
+        const auto& btn = buttons_[i];
+        if (btn.hovered) Shapes::rect(v, btn.x, btn.y, btn.x + btn.w, btn.y + btn.h, btn.type == TitlebarButton::CLOSE ? ThemeColor{0.77f, 0.17f, 0.14f, 1.f} : ui.button());
     }
-    auto& mb = buttons_[0];
-    float mbr = (mb.hovered || menuOpen_) ? 0.28f : 0.16f;
-    ar(mb.x, mb.y, mb.x+mb.w, mb.y+mb.h, UIC(mbr, mbr, mbr+0.03f), 1.f);
+    const auto& mb = buttons_[0];
+    if (mb.hovered || (menuOpen_ && !barMode_)) Shapes::roundRect(v, mb.x + 3.f, 4.f, mb.x + mb.w - 1.f, height_ - 4.f, 4.f, ui.button());
 }
 
 void Titlebar::drawForeground(FontAtlas& font) {
+    if (height_ <= 0.f) return;
     UiTheme::ChromeScope chromeScope;
     if (iconTex_) {
         GLRenderer::setDrawMode(1);
@@ -531,52 +497,52 @@ void Titlebar::drawForeground(FontAtlas& font) {
     {
         float bx = buttons_[0].x + buttons_[0].w + 2.f;
         std::vector<float> barRects;
-        auto br = [&](float x0,float y0,float x1,float y1,float cr,float cg,float cb,float ca) {
-            barRects.insert(barRects.end(),{x0,y0,0,0,cr,cg,cb,ca, x0,y1,0,0,cr,cg,cb,ca, x1,y1,0,0,cr,cg,cb,ca, x0,y0,0,0,cr,cg,cb,ca, x1,y1,0,0,cr,cg,cb,ca, x1,y0,0,0,cr,cg,cb,ca});
-        };
+        const auto& ui = UiTheme::instance();
         size_t shown = 0;
-        for (size_t i = 0; i < menuItems_.size(); ++i) {
+        for (size_t i = 0; menuVisible_ && i < menuItems_.size(); ++i) {
             float w = font.measureText(menuItems_[i].label) + 16.f;
             if (bx + w > buildX_ - 8.f) break;   // a narrow window keeps as many menus as fit; the logo menu has them all
             barX_[i] = bx; barW_[i] = w; bx += w; shown = i + 1;
             bool open = menuOpen_ && barMode_ && barOpen_ == static_cast<int>(i);
-            if (open) br(barX_[i], 3.f, barX_[i] + w, height_, UIC(0.17f, 0.17f, 0.20f), 1.f);
-            else if (barHovered_ == static_cast<int>(i)) br(barX_[i], 3.f, barX_[i] + w, height_ - 3.f, UIC(0.26f, 0.26f, 0.30f), 1.f);
+            if (open || barHovered_ == static_cast<int>(i)) Shapes::roundRect(barRects, bx - w + 1.f, 4.f, bx - 1.f, height_ - 4.f, 4.f, open ? ui.selected() : ui.button());
         }
         barRight_ = bx;
         // Build button: a play triangle that runs the current build system (Tools > Build).
-        if (buildHovered_) br(buildX_, 3.f, buildX_ + buildW_, height_ - 3.f, UIC(0.26f, 0.26f, 0.30f), 1.f);
-        float cx = buildX_ + buildW_ / 2.f, cy = height_ / 2.f, g = buildHovered_ ? 0.95f : 0.78f;
-        barRects.insert(barRects.end(), {cx - 4.f, cy - 6.f, 0,0, 0.35f, g, 0.45f, 1.f,  cx - 4.f, cy + 6.f, 0,0, 0.35f, g, 0.45f, 1.f,  cx + 6.f, cy, 0,0, 0.35f, g, 0.45f, 1.f});
-        flushSolid(barRects);
+        if (buildHovered_) Shapes::roundRect(barRects, buildX_ + 2.f, 4.f, buildX_ + buildW_ - 2.f, height_ - 4.f, 4.f, ui.button());
+        float cx = buildX_ + buildW_ / 2.f, cy = height_ / 2.f;
+        Shapes::triangle(barRects, {cx - 3.5f, cy - 5.f}, {cx + 5.f, cy}, {cx - 3.5f, cy + 5.f}, ui.m(0.42f, 0.76f, 0.50f), buildHovered_ ? 1.f : 0.85f);
+        GLRenderer::drawSolid(barRects);
         for (size_t i = 0; i < shown; ++i) {
             bool lit = barHovered_ == static_cast<int>(i) || (menuOpen_ && barMode_ && barOpen_ == static_cast<int>(i));
             float c = lit ? 1.f : 0.80f;
-            font.drawText(menuItems_[i].label, barX_[i] + 8.f, 8.f, c, c, c, 1.f);
+            font.drawText(menuItems_[i].label, barX_[i] + 8.f, (height_ - font.lineHeight()) * 0.5f, c, c, c, 1.f);
         }
     }
     float titleLeft = barRight_ + 12.f, titleRight = buildX_ - 8.f;
     float titleW = font.measureText(title_);
     float titleX = (titleLeft + titleRight) / 2.f - titleW / 2.f;
     if (titleX < titleLeft) titleX = titleLeft;
-    float titleY = 8.f;
-    font.drawText(title_, titleX, titleY, 0.7f, 0.7f, 0.7f, 1.f);
-    float mid = height_ / 2.f;
-    std::vector<float> iconRects;
-    auto ar = [&](float x0,float y0,float x1,float y1,float cr,float cg,float cb,float ca) {
-        iconRects.insert(iconRects.end(),{x0,y0,0,0,cr,cg,cb,ca, x0,y1,0,0,cr,cg,cb,ca, x1,y1,0,0,cr,cg,cb,ca, x0,y0,0,0,cr,cg,cb,ca, x1,y1,0,0,cr,cg,cb,ca, x1,y0,0,0,cr,cg,cb,ca});
-    };
-    ar(buttons_[1].x + 16.f, mid + 5.f, buttons_[1].x + 30.f, mid + 6.5f, UIC(0.70f, 0.70f, 0.72f), 1.f);
-    flushSolid(iconRects);
-    font.drawText("\xe2\x96\xa1", buttons_[2].x + 16.f, mid - 8.f, 0.7f, 0.7f, 0.7f, 1.f);
-    font.drawText("\xc3\x97", buttons_[3].x + 16.f, mid - 8.f, 1.f, 1.f, 1.f, 1.f);
+    font.drawTextClipped(title_, titleX, (height_ - font.lineHeight()) * 0.5f, titleLeft, titleRight, 0.62f, 0.64f, 0.67f, 1.f);
+    const float mid = std::floor(height_ / 2.f);
+    std::vector<float> icons;
+    auto glyph = [&](const TitlebarButton& btn) { return btn.hovered ? (btn.type == TitlebarButton::CLOSE ? ThemeColor{1.f, 1.f, 1.f, 1.f} : UiTheme::instance().m(0.95f, 0.95f, 0.96f)) : UiTheme::instance().m(0.72f, 0.73f, 0.75f); };
+    auto center = [](const TitlebarButton& btn) { return std::floor(btn.x + btn.w * 0.5f); };
+    Shapes::rect(icons, center(buttons_[1]) - 5.f, mid, center(buttons_[1]) + 5.f, mid + 1.f, glyph(buttons_[1]));
+    if (Application::instance().isBorderlessMaximized()) {
+        const float x = center(buttons_[2]);
+        const ThemeColor c = glyph(buttons_[2]);
+        Shapes::frame(icons, x - 5.f, mid - 3.f, x + 3.f, mid + 5.f, 1.f, c);
+        Shapes::rect(icons, x - 3.f, mid - 5.f, x + 5.f, mid - 4.f, c); Shapes::rect(icons, x + 4.f, mid - 4.f, x + 5.f, mid + 3.f, c);
+    } else Shapes::frame(icons, center(buttons_[2]) - 5.f, mid - 5.f, center(buttons_[2]) + 5.f, mid + 5.f, 1.f, glyph(buttons_[2]));
+    Shapes::cross(icons, center(buttons_[3]), mid, 4.8f, glyph(buttons_[3]), 1.f, 1.2f);
+    GLRenderer::drawSolid(icons);
     drawMenu(font);
 }
 
 void Titlebar::draw(FontAtlas& font, float, float, float, float) {
     std::vector<float> v;
     appendSolidRects(v);
-    flushSolid(v);
+    GLRenderer::drawSolid(v);
     drawForeground(font);
 }
 
@@ -589,7 +555,7 @@ bool Titlebar::handleMenuEvent(const SDL_Event& e) {
     float ddW = lastMenuW_, itemH = 24.f;
     int visibleCount = (int)menuItems_.size();
     float arrowH = 0.f;
-    float ddH = lastMenuH_ > 0.f ? lastMenuH_ : 2.f + visibleCount * itemH + arrowH * 2.f;
+    float ddH = lastMenuH_ > 0.f ? lastMenuH_ : 4.f + visibleCount * itemH + arrowH * 2.f;
     if (barMode_) { ddW = 0.f; ddH = 0.f; }
     // While a menu is open, the bar still switches menus on hover and toggles on click.
     if (e.type == SDL_MOUSEMOTION) {
@@ -690,7 +656,7 @@ void Titlebar::openBarMenu(int index) {
 }
 
 SDL_HitTestResult Titlebar::hitTest(int mx, int my, SDL_Window* window) {
-    if (Application::instance().isBorderlessMaximized()) return SDL_HITTEST_NORMAL;
+    if (height_ <= 0.f || Application::instance().isBorderlessMaximized()) return SDL_HITTEST_NORMAL;
     int ww, wh; SDL_GetWindowSize(window, &ww, &wh);
     int re = static_cast<int>(resizeEdge_);
     bool left = mx >= 0 && mx < re;

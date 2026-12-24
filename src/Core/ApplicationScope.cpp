@@ -1,6 +1,7 @@
 // Scope names at a position (derived from the highlighter's token classes) and Sublime selector matching.
 #include "Core/Application.h"
 #include "Syntax/SyntaxHighlighter.h"
+#include <SDL2/SDL.h>
 #include <algorithm>
 #include <sstream>
 
@@ -59,6 +60,23 @@ std::string Application::scopeAt(size_t pos) const {
         }
     }
     return base;
+}
+
+// Shows the scopes at the caret, one per line, and copies them.
+void Application::showScopeName() {
+    const size_t caret = selections_.empty() ? 0 : selections_[0].cursor;
+    std::string scope = scopeAt(caret);
+    while (!scope.empty() && scope.back() == ' ') scope.pop_back();
+    SDL_SetClipboardText(scope.c_str());
+    pluginPopup_ = {};
+    std::istringstream names(scope);
+    for (std::string name; names >> name;) pluginPopup_.lines.push_back(name);
+    pluginPopup_.key = pluginEventKey(activeTab_);
+    pluginPopup_.offset = caret;
+    pluginPopup_.shownAt = SDL_GetTicks();
+    pluginPopup_.active = !pluginPopup_.lines.empty();
+    pluginStatusText_ = "Copied scope name";
+    pluginStatusUntil_ = SDL_GetTicks() + 3000;
 }
 
 // Union of comma-separated alternatives; each is a descendant path with optional "- term" exclusions.

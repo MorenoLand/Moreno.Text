@@ -1,9 +1,13 @@
 #include "Syntax/OnigRegex.h"
 #include <algorithm>
+#include <bitset>
 #include <cctype>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <map>
+#include <tuple>
+#include <type_traits>
 
 struct ClassSet {
     std::vector<std::pair<uint32_t, uint32_t>> ranges;
@@ -14,14 +18,17 @@ struct ClassSet {
 };
 
 struct OnigRegex::Node {
-    enum Kind { Char, Any, Class, Seq, Alt, Group, NonCap, Repeat, Look, Atomic, Anchor, Backref, Empty } kind = Empty;
+    enum Kind { Char, Str, Any, Class, Seq, Alt, Group, NonCap, Repeat, Look, Atomic, Anchor, Backref, Empty } kind = Empty;
     uint32_t ch = 0;
     bool icase = false;
     ClassSet set;
     std::vector<int> kids;
     int index = 0;                 // group number, backref number, anchor kind
-    int min = 0, max = -1, mode = 0;  // repeat: mode 0 greedy, 1 lazy
+    int min = 0, max = -1, mode = 0;  // repeat: mode 0 greedy, 1 lazy; lookbehind: the bytes its body can span
     bool behind = false, negative = false;  // lookaround
+    std::string str;               // Str: a run of ASCII characters
+    std::bitset<128> ascii;        // Class: the ASCII characters it matches
+    std::vector<std::bitset<256>> starts;  // Alt: the bytes each branch can start with
 };
 
 OnigRegex::~OnigRegex() = default;
@@ -89,6 +96,32 @@ bool classMatches(const ClassSet& set, uint32_t cp, bool icase) {
     return set.negate ? !hit : hit;
 }
 
+// Every ASCII character a class matches, worked out once when the pattern compiles.
+std::bitset<128> classAscii(const ClassSet& set, bool icase) {
+    std::bitset<128> bits;
+    if (!set.intersect.empty()) {
+        bits.set();
+        for (auto& operand : set.intersect) bits &= classAscii(operand, icase);
+        return set.negate ? ~bits : bits;
+    }
+    for (auto& [lo, hi] : set.ranges) for (uint32_t c = lo; c <= hi && c < 128; ++c) {
+        bits.set(c);
+        if (icase) { bits.set(static_cast<size_t>(std::tolower(static_cast<int>(c)))); bits.set(static_cast<size_t>(std::toupper(static_cast<int>(c)))); }
+    }
+    static thread_local std::map<std::string, std::bitset<128>> known;
+    for (auto& name : set.named) {
+        auto it = known.find(name);
+        if (it == known.end()) {
+            std::bitset<128> named;
+            for (uint32_t c = 0; c < 128; ++c) named[c] = namedClassHas(name, c);
+            it = known.emplace(name, named).first;
+        }
+        bits |= it->second;
+    }
+    for (auto& inner : set.nested) bits |= classAscii(inner, icase);
+    return set.negate ? ~bits : bits;
+}
+
 }  // namespace
 
 struct Compiler {
@@ -134,8 +167,16 @@ struct Compiler {
             if (!error.empty()) return 0;
             if (atom < 0) continue;  // flag-only group
             atom = parseQuantifiers(atom);
+            Node& next = *re.nodes_[static_cast<size_t>(atom)];
+            if (next.kind == Node::Char && next.ch < 128) {   // characters in a row are compared as one string
+                next.kind = Node::Str;
+                next.str.assign(1, static_cast<char>(next.icase ? std::tolower(static_cast<int>(next.ch)) : static_cast<int>(next.ch)));
+                Node* last = items.empty() ? nullptr : re.nodes_[static_cast<size_t>(items.back())].get();
+                if (last && last->kind == Node::Str && last->icase == next.icase) { last->str += next.str; continue; }
+            }
             items.push_back(atom);
         }
+        if (items.size() == 1) return items[0];
         Node n; n.kind = Node::Seq; n.kids = items;
         return add(std::move(n));
     }
@@ -173,7 +214,7 @@ struct Compiler {
     }
 
     int charNode(uint32_t cp) { Node n; n.kind = Node::Char; n.ch = cp; n.icase = icase; return add(std::move(n)); }
-    int classNode(ClassSet s) { Node n; n.kind = Node::Class; n.set = std::move(s); n.icase = icase; return add(std::move(n)); }
+    int classNode(ClassSet s) { Node n; n.kind = Node::Class; n.set = std::move(s); n.icase = icase; n.ascii = classAscii(n.set, icase); return add(std::move(n)); }
     int anchorNode(int kind) { Node n; n.kind = Node::Anchor; n.index = kind; return add(std::move(n)); }
 
     uint32_t readCodepoint() {
@@ -406,8 +447,10 @@ void OnigRegex::analyze() {
     std::function<void(int, bool*, bool&)> walk = [&](int id, bool* bits, bool& nullable) {
         const Node& n = *nodes_[static_cast<size_t>(id)];
         switch (n.kind) {
-            case Node::Empty: case Node::Anchor: case Node::Look: nullable = true; return;
+            case Node::Look: if (!n.behind && !n.negative) { walk(n.kids[0], bits, nullable); return; } nullable = true; return;   // what must follow is also what must start here
+            case Node::Empty: case Node::Anchor: nullable = true; return;
             case Node::Backref: for (int b = 0; b < 256; ++b) bits[b] = true; nullable = true; return;
+            case Node::Str: { nullable = false; const int c = static_cast<unsigned char>(n.str[0]); bits[c] = true; if (n.icase) bits[std::toupper(c)] = true; return; }
             case Node::Char: {
                 nullable = false;
                 if (n.ch < 128) {
@@ -423,7 +466,7 @@ void OnigRegex::analyze() {
             case Node::Any: nullable = false; for (int b = 0; b < 256; ++b) if (b != '\n') bits[b] = true; return;
             case Node::Class: {
                 nullable = false;
-                for (int b = 0; b < 128; ++b) if (classMatches(n.set, static_cast<uint32_t>(b), n.icase)) bits[b] = true;
+                for (size_t b = 0; b < 128; ++b) if (n.ascii[b]) bits[b] = true;
                 for (int b = 128; b < 256; ++b) bits[b] = true;
                 return;
             }
@@ -448,24 +491,67 @@ void OnigRegex::analyze() {
     if (root_ >= 0) walk(root_, bits, nullable);
     firstKnown_ = root_ >= 0 && !nullable;
     if (firstKnown_) std::copy(bits, bits + 256, first_);
+    // The bytes a lookbehind's body can span, so it is tried only where it could end at the current position.
+    constexpr int kUnbounded = 256;   // more than a lookbehind ever looks back
+    std::function<std::pair<int, int>(int)> width = [&](int id) -> std::pair<int, int> {
+        const Node& n = *nodes_[static_cast<size_t>(id)];
+        switch (n.kind) {
+            case Node::Empty: case Node::Anchor: case Node::Look: return {0, 0};
+            case Node::Char: return {1, n.ch < 128 ? 1 : 4};
+            case Node::Str: return {static_cast<int>(std::min<size_t>(n.str.size(), kUnbounded)), static_cast<int>(std::min<size_t>(n.str.size(), kUnbounded))};
+            case Node::Any: case Node::Class: return {1, 4};
+            case Node::Backref: return {0, kUnbounded};
+            case Node::Group: case Node::NonCap: case Node::Atomic: return width(n.kids[0]);
+            case Node::Seq: { std::pair<int, int> sum{0, 0}; for (int kid : n.kids) { auto w = width(kid); sum = {std::min(sum.first + w.first, kUnbounded), std::min(sum.second + w.second, kUnbounded)}; } return sum; }
+            case Node::Alt: { std::pair<int, int> any{kUnbounded, 0}; for (int kid : n.kids) { auto w = width(kid); any = {std::min(any.first, w.first), std::max(any.second, w.second)}; } return any; }
+            case Node::Repeat: { auto w = width(n.kids[0]); return {std::min(w.first * std::min(n.min, kUnbounded), kUnbounded), n.max < 0 ? kUnbounded : std::min(w.second * std::min(n.max, kUnbounded), kUnbounded)}; }
+        }
+        return {0, kUnbounded};
+    };
+    for (auto& node : nodes_) {
+        if (node->kind == Node::Look && node->behind) std::tie(node->min, node->max) = width(node->kids[0]);
+        if (node->kind != Node::Alt) continue;
+        for (int kid : node->kids) {
+            bool kidBits[256] = {}, kidNullable = false;
+            walk(kid, kidBits, kidNullable);
+            std::bitset<256> set;
+            if (kidNullable) set.set(); else for (size_t b = 0; b < 256; ++b) set[b] = kidBits[b];
+            node->starts.push_back(set);
+        }
+    }
 }
 
 namespace {
 
+// What to do after a part has matched. It only points at the caller's lambda, which outlives every use of it.
+struct Cont {
+    const void* self;
+    bool (*call)(const void*, size_t);
+    template <class F, class = std::enable_if_t<!std::is_same_v<std::decay_t<F>, Cont>>>
+    Cont(const F& f) : self(&f), call([](const void* s, size_t p) { return (*static_cast<const F*>(s))(p); }) {}
+    bool operator()(size_t p) const { return call(self, p); }
+};
+
 struct Matcher {
-    const OnigRegex& re;
     const std::vector<std::unique_ptr<Node>>& nodes;
     const std::string& text;
     size_t anchor;
-    std::vector<std::pair<long, long>> caps;
+    std::vector<std::pair<long, long>>& caps;
     long steps = 0;
 
-    using Cont = std::function<bool(size_t)>;
-
+    // Parts with one possible outcome are matched in place; the rest are given the remaining parts to try.
     bool seq(const std::vector<int>& kids, size_t idx, size_t pos, const Cont& k) {
+        for (; idx < kids.size(); ++idx) {
+            const Node& n = *nodes[static_cast<size_t>(kids[idx])];
+            if (!single(n.kind)) break;
+            if (++steps > 2000000 || !step(n, pos)) return false;
+        }
         if (idx == kids.size()) return k(pos);
+        if (idx + 1 == kids.size()) return run(kids[idx], pos, k);
         return run(kids[idx], pos, [&](size_t p) { return seq(kids, idx + 1, p, k); });
     }
+
+    static bool single(Node::Kind kind) { return kind != Node::Seq && kind != Node::Alt && kind != Node::Group && kind != Node::NonCap && kind != Node::Repeat; }
 
     bool charEq(uint32_t a, uint32_t b, bool icase) {
         if (a == b) return true;
@@ -477,27 +563,12 @@ struct Matcher {
         if (++steps > 2000000) return false;  // runaway backtracking
         const Node& n = *nodes[static_cast<size_t>(id)];
         switch (n.kind) {
-            case Node::Empty: return k(pos);
-            case Node::Char: {
-                if (pos >= text.size()) return false;
-                uint32_t cp;
-                size_t len = decodeUtf8(text, pos, cp);
-                return charEq(cp, n.ch, n.icase) && k(pos + len);
-            }
-            case Node::Any: {
-                if (pos >= text.size() || text[pos] == '\n') return false;
-                uint32_t cp;
-                return k(pos + decodeUtf8(text, pos, cp));
-            }
-            case Node::Class: {
-                if (pos >= text.size()) return false;
-                uint32_t cp;
-                size_t len = decodeUtf8(text, pos, cp);
-                return classMatches(n.set, cp, n.icase) && k(pos + len);
-            }
             case Node::Seq: return seq(n.kids, 0, pos, k);
             case Node::Alt:
-                for (int kid : n.kids) if (run(kid, pos, k)) return true;
+                for (size_t i = 0; i < n.kids.size(); ++i) {
+                    if (pos < text.size() ? !n.starts[i][static_cast<unsigned char>(text[pos])] : !n.starts[i].all()) continue;
+                    if (run(n.kids[i], pos, k)) return true;
+                }
                 return false;
             case Node::NonCap: return run(n.kids[0], pos, k);
             case Node::Group: {
@@ -510,21 +581,55 @@ struct Matcher {
                     return false;
                 });
             }
-            case Node::Atomic: {
-                size_t endPos = 0;
-                if (!run(n.kids[0], pos, [&](size_t p) { endPos = p; return true; })) return false;
-                return k(endPos);
+            case Node::Repeat: return single(nodes[static_cast<size_t>(n.kids[0])]->kind) ? repeatSingle(n, pos, k) : repeat(n, 0, pos, k);
+            default: return step(n, pos) && k(pos);
+        }
+    }
+
+    // Matches a part that has one possible outcome and moves pos past it.
+    bool step(const Node& n, size_t& pos) {
+        switch (n.kind) {
+            case Node::Empty: return true;
+            case Node::Char: {
+                if (pos >= text.size()) return false;
+                uint32_t cp;
+                size_t len = decodeUtf8(text, pos, cp);
+                if (!charEq(cp, n.ch, n.icase)) return false;
+                pos += len;
+                return true;
             }
+            case Node::Str: {
+                const size_t len = n.str.size();
+                if (pos > text.size() || text.size() - pos < len) return false;
+                if (!n.icase) { if (std::memcmp(text.data() + pos, n.str.data(), len) != 0) return false; }
+                else for (size_t j = 0; j < len; ++j) { const unsigned char c = static_cast<unsigned char>(text[pos + j]); if (c >= 128 || std::tolower(c) != static_cast<unsigned char>(n.str[j])) return false; }
+                pos += len;
+                return true;
+            }
+            case Node::Any: {
+                if (pos >= text.size() || text[pos] == '\n') return false;
+                uint32_t cp;
+                pos += decodeUtf8(text, pos, cp);
+                return true;
+            }
+            case Node::Class: {
+                if (pos >= text.size()) return false;
+                uint32_t cp;
+                size_t len = decodeUtf8(text, pos, cp);
+                if (cp < 128 ? !n.ascii[cp] : !classMatches(n.set, cp, n.icase)) return false;
+                pos += len;
+                return true;
+            }
+            case Node::Atomic: return run(n.kids[0], pos, [&](size_t p) { pos = p; return true; });
             case Node::Look: {
                 bool ok = false;
                 if (!n.behind) {
                     ok = run(n.kids[0], pos, [](size_t) { return true; });
-                } else {
-                    size_t lowest = pos > 255 ? pos - 255 : 0;
-                    for (size_t s = pos + 1; s-- > lowest && !ok;) ok = run(n.kids[0], s, [&](size_t p) { return p == pos; });
+                } else if (static_cast<size_t>(n.min) <= pos) {
+                    const size_t furthest = std::min<size_t>(static_cast<size_t>(n.max), 255), lowest = pos > furthest ? pos - furthest : 0;
+                    for (size_t s = pos - static_cast<size_t>(n.min) + 1; s-- > lowest && !ok;) ok = run(n.kids[0], s, [&](size_t p) { return p == pos; });
                 }
-                if (ok == n.negative) return false;
-                return k(pos);
+                return ok != n.negative;
             }
             case Node::Anchor: {
                 bool ok = false;
@@ -542,7 +647,7 @@ struct Matcher {
                     }
                     case ANCHOR_G: ok = pos == anchor; break;
                 }
-                return ok && k(pos);
+                return ok;
             }
             case Node::Backref: {
                 size_t idx = static_cast<size_t>(n.index);
@@ -551,9 +656,40 @@ struct Matcher {
                 if (pos + len > text.size()) return false;
                 for (size_t j = 0; j < len; ++j)
                     if (!charEq(static_cast<unsigned char>(text[static_cast<size_t>(caps[idx].first) + j]), static_cast<unsigned char>(text[pos + j]), n.icase)) return false;
-                return k(pos + len);
+                pos += len;
+                return true;
             }
-            case Node::Repeat: return repeat(n, 0, pos, k);
+            default: return false;
+        }
+    }
+
+    // A repeated part with one possible outcome needs no nesting: walk forward, then give back one at a time.
+    bool repeatSingle(const Node& n, size_t pos, const Cont& k) {
+        const Node& kid = *nodes[static_cast<size_t>(n.kids[0])];
+        const bool oneByte = kid.kind == Node::Any || kid.kind == Node::Class || (kid.kind == Node::Char && kid.ch < 128);
+        if (!oneByte) return repeat(n, 0, pos, k);
+        int count = 0;
+        size_t at = pos;
+        const auto fits = [&] { return (n.max < 0 || count < n.max) && at < text.size() && static_cast<unsigned char>(text[at]) < 128; };
+        if (n.mode == 1) {
+            for (;;) {
+                if (at < text.size() && static_cast<unsigned char>(text[at]) >= 128) return repeat(n, count, at, k);
+                if (count >= n.min && k(at)) return true;
+                if (++steps > 2000000 || !fits() || !step(kid, at)) return false;
+                ++count;
+            }
+        }
+        while (fits() && step(kid, at)) ++count;
+        steps += count;
+        if (at < text.size() && static_cast<unsigned char>(text[at]) >= 128 && (n.max < 0 || count < n.max)) {
+            if (repeat(n, count, at, k)) return true;   // continues over characters longer than a byte
+            if (count == 0) return false;
+            --at; --count;
+        }
+        for (; count >= n.min; --at, --count) {
+            if (steps > 2000000) return false;
+            if (k(at)) return true;
+            if (count == 0) return false;
         }
         return false;
     }
@@ -575,7 +711,7 @@ struct Matcher {
 }  // namespace
 
 bool OnigRegex::search(const std::string& text, size_t from, size_t anchor, Match& out) const {
-    Matcher m{*this, nodes_, text, anchor, std::vector<std::pair<long, long>>(static_cast<size_t>(groupCount_) + 1, {-1, -1}), 0};
+    Matcher m{nodes_, text, anchor, out.groups, 0};
     for (size_t start = from; start <= text.size(); ++start) {
         if (firstKnown_) {
             if (start >= text.size()) break;   // a match consumes at least one byte
@@ -583,12 +719,11 @@ bool OnigRegex::search(const std::string& text, size_t from, size_t anchor, Matc
         }
         // never begin in the middle of a multi-byte character
         if (start < text.size() && start > 0 && (static_cast<unsigned char>(text[start]) & 0xC0) == 0x80) continue;
-        std::fill(m.caps.begin(), m.caps.end(), std::pair<long, long>(-1, -1));
+        out.groups.assign(static_cast<size_t>(groupCount_) + 1, std::pair<long, long>(-1, -1));
         m.steps = 0;
         size_t endPos = 0;
         if (m.run(root_, start, [&](size_t p) { endPos = p; return true; })) {
-            m.caps[0] = {static_cast<long>(start), static_cast<long>(endPos)};
-            out.groups = std::move(m.caps);
+            out.groups[0] = {static_cast<long>(start), static_cast<long>(endPos)};
             return true;
         }
     }

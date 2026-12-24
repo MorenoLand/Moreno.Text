@@ -70,9 +70,10 @@ private:
     const void* language_ = nullptr;
     std::shared_ptr<const std::vector<SyntaxToken>> treeTokens_;
     std::shared_ptr<class SublimeSyntax> sublime_;
-    std::shared_ptr<const std::vector<struct ScopeSpan>> scopeSpans_;
     std::shared_ptr<class SublimeSyntax> pendingSublime_;
     mutable std::mutex tokenMutex_;
+    std::condition_variable tokensShown_;
+    uint64_t shownGeneration_ = 0;
     std::thread parseWorker_;
     std::mutex parseMutex_;
     std::condition_variable parseCv_;
@@ -84,6 +85,8 @@ private:
     bool parseStop_ = false;
     void ensureParseWorker();
     void parseWorkerLoop();
+    void clearTokens();
+    bool showTokens(uint64_t generation, std::vector<SyntaxToken> tokens, size_t end);
     std::unordered_set<std::string> keywords_;
     std::unordered_set<std::string> builtins_;
     std::unordered_set<std::string> types_;

@@ -73,7 +73,9 @@ void Application::writeUndoStore(const TabBuffer& tab, const std::string& file) 
         if (!os) { os.close(); fs::remove(tmp, ec); return; }
     }
     fs::rename(tmp, file, ec);
-    if (ec) fs::remove(tmp, ec);
+    if (!ec) return;
+    fs::copy_file(tmp, file, fs::copy_options::overwrite_existing, ec);   // something else has the new file open, which blocks a rename but not a copy
+    fs::remove(tmp, ec);
 }
 
 bool Application::readUndoStore(TabBuffer& tab, const std::string& file) const {

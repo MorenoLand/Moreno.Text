@@ -30,19 +30,23 @@ public:
     void draw(class FontAtlas& font, float r, float g, float b, float a);
     bool handleEvent(const SDL_Event& e, SDL_Window* window);
     float height() const { return height_; }
+    void setShown(bool shown, int windowWidth) { height_ = shown ? 30.f : 0.f; closeMenu(); layout(windowWidth); }
     bool isCustom() const { return custom_; }
     void setCustom(bool c) { custom_ = c; }
     void setTitle(const std::string& t) { title_ = t; }
+    void setMenuVisible(bool visible) { menuVisible_ = visible; }
     SDL_HitTestResult hitTest(int mx, int my, SDL_Window* window);
     bool isMenuOpen() const { return menuOpen_; }
     void closeMenuPopup() { closeMenu(); }
     void deferMenuDraw() { menuDeferred_ = true; }
     void getMenuBounds(float& x, float& y, float& w, float& h) const;
+    std::vector<SDL_Rect> menuPanelsInPopup(class FontAtlas& font) const;
     void getMenuPanelRects(class FontAtlas& font, int windowW, int windowH, SDL_Rect& mainRect, SDL_Rect& submenuRect, bool& hasSubmenu) const;
     // Where the nested flyout for the hovered item goes, relative to the popup window origin like getMenuPanelRects.
     bool getMenuFlyoutRect(class FontAtlas& font, SDL_Rect& rect) const;
     void getMenuPopupBounds(class FontAtlas& font, float& x, float& y, float& w, float& h) const;
     void drawMenuPopup(FontAtlas& font, float ox, float oy);
+    bool isSinglePanelMenu() const { return barMode_ && !currentFlyout(); }
 private:
     float height_ = 30.f;
     float buttonSize_ = 46.f;
@@ -91,7 +95,7 @@ private:
     std::vector<float> barX_, barW_;
     float barRight_ = 36.f;
     int barHovered_ = -1, barOpen_ = -1;
-    bool barMode_ = false;
+    bool barMode_ = false, menuVisible_ = true;
     float barAnchorX_ = 0.f;
     int barIndexAt(int mx, int my) const;
     void openBarMenu(int index);

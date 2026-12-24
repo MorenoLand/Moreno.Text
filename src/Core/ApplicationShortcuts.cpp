@@ -45,7 +45,7 @@ bool Application::handleCommandShortcut(SDL_Keycode sym, Uint16 mod) {
     if (ctrl && shift && sym == SDLK_PAGEUP) { moveActiveTab(-1); return true; }
     if (ctrl && sym == SDLK_PAGEDOWN) { nextTab(); return true; }
     if (ctrl && sym == SDLK_PAGEUP) { previousTab(); return true; }
-    if (ctrl && sym == SDLK_TAB) { { if (shift) previousTab(); else nextTab(); } return true; }
+    if (ctrl && sym == SDLK_TAB) { stepTabStack(shift ? -1 : 1); return true; }
     if (ctrl && sym == SDLK_F4) { closeCurrentTab(); return true; }
     if ((mod & KMOD_ALT) && !ctrl && sym >= SDLK_1 && sym <= SDLK_8) { selectTabByIndex(static_cast<size_t>(sym - SDLK_1)); return true; }
     if ((mod & KMOD_ALT) && !ctrl && sym == SDLK_9) { selectLastTab(); return true; }
@@ -86,7 +86,5 @@ bool Application::handleCommandShortcut(SDL_Keycode sym, Uint16 mod) {
     if (sym == SDLK_F3) { findNext(); return true; }
     if (sym == SDLK_F11 && shift) { toggleDistractionFree(); return true; }
     if ((mod & KMOD_ALT) && sym == SDLK_MINUS) { { if (shift) jumpForward(); else jumpBack(); } return true; }
-    if (ctrl && !shift && !(mod & KMOD_ALT) && sym == SDLK_UP) { scrollY_ = std::max(0.f, scrollY_ - fontAtlas().lineHeight()); return true; }
-    if (ctrl && !shift && !(mod & KMOD_ALT) && sym == SDLK_DOWN) { scrollY_ += fontAtlas().lineHeight(); return true; }
     return false;
 }

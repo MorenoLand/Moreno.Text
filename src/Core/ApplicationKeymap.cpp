@@ -1,6 +1,7 @@
 ﻿// Maps Sublime's command names (as used in .sublime-keymap files) onto Moreno's commands, and loads keymaps.
 #include "Core/Application.h"
 #include "Commands/KeyBindingManager.h"
+#include "Renderer/FontAtlas.h"
 #include "Settings/SettingsManager.h"
 #include <SDL2/SDL.h>
 #include <algorithm>
@@ -117,11 +118,11 @@ void Application::registerCommandHandlers() {
     plain("paste_from_history", [this] { openPasteHistory(); });
     plain("copy_as_html", [this] { copyAsHtml(); });
     withArgs("select_lines", [=](const json& a) { if (flag(a, "forward", true)) addNextLine(); else addPreviousLine(); });
-    withArgs("scroll_lines", [=](const json& a) { float step = static_cast<float>(integer(a, "amount", 1)); scrollY_ = std::max(0.f, scrollY_ - step * 20.f); });
+    withArgs("scroll_lines", [=](const json& a) { float step = static_cast<float>(integer(a, "amount", 1)); scrollY_ = std::clamp(scrollY_ - step * fontAtlas().lineHeight(), 0.f, maxScrollY()); });
     plain("next_view", [this] { nextTab(); });
     plain("prev_view", [this] { previousTab(); });
-    plain("next_view_in_stack", [this] { nextTab(); });
-    plain("prev_view_in_stack", [this] { previousTab(); });
+    plain("next_view_in_stack", [this] { stepTabStack(1); });
+    plain("prev_view_in_stack", [this] { stepTabStack(-1); });
     plain("cancel", [this] { singleSelection(); });
     plain("single_selection", [this] { singleSelection(); });
     plain("indent", [this] { indentSelection(); });
@@ -131,11 +132,17 @@ void Application::registerCommandHandlers() {
     withArgs("expand_selection", [=](const json& a) {
         std::string to = text(a, "to", "scope");
         if (to == "line") expandSelectionToLine();
+        else if (to == "line_prev") expandSelectionToPreviousLine();
+        else if (to == "word") expandSelectionToWord();
+        else if (to == "paragraph") expandSelectionToParagraph();
+        else if (to == "tag") expandSelectionToTag();
         else if (to == "brackets") expandSelectionToBrackets();
         else if (to == "indentation") expandSelectionToIndentation();
+        else if (to == "block") expandSelectionToBlock();
         else expandSelectionToScope();
     });
-    plain("expand_selection_to_paragraph", [this] { expandSelectionToIndentation(); });
+    plain("expand_selection_to_paragraph", [this] { expandSelectionToParagraph(); });
+    plain("toggle_save_all_on_build", [this] { toggleSaveAllOnBuild(); });
     plain("find_under_expand_skip", [this] { quickSkipNext(); });
     plain("close_tag", [this] { closeTag(); });
     plain("fold_tag_attributes", [this] { foldTagAttributes(); });
@@ -178,6 +185,81 @@ void Application::registerCommandHandlers() {
     plain("next_modification", [this] { nextModification(); });
     plain("prev_modification", [this] { previousModification(); });
     plain("revert_hunk", [this] { revertHunk(); });
+    plain("revert_modification", [this] { revertHunk(); });
+    withArgs("toggle_inline_diff", [=](const json& a) { toggleInlineDiff(flag(a, "prefer_hide", false)); });
+    plain("diff_changes", [this] { diffWithSaved(); });
+    plain("rot13", [this] { rot13Selection(); });
+    plain("encode_html_entities", [this] { encodeHtmlSelection(); });
+    plain("arithmetic", [this] { evaluateSelection(); });
+    plain("trim_trailing_white_space", [this] { trimTrailingWhitespace(); });
+    plain("expand_tabs", [this] { convertIndentationMenu(true); });
+    plain("unexpand_tabs", [this] { convertIndentationMenu(false); });
+    plain("detect_indentation", [this] { detectIndentation(); });
+    plain("open_context_url", [this] { openLinkAtCursor(); });
+    plain("open_terminal", [this] { openTerminalHere(); });
+    plain("open_in_browser", [this] { openInBrowser(); });
+    plain("open_dir", [this] { openContainingFolder(); });
+    plain("copy_path", [this] { SDL_SetClipboardText(openFilePath_.c_str()); });
+    plain("rename_file", [this] { renameCurrentFile(); });
+    plain("exit", [this] { quit(); });
+    plain("toggle_vi_mode", [this] { toggleViMode(); });
+    plain("focus_side_bar", [this] { focusSidebar(); });
+    plain("toggle_show_open_files", [this] { toggleOpenFiles(); });
+    plain("toggle_menu", [this] { toggleMenuBar(); });
+    plain("toggle_hex_view", [this] { toggleHexView(); });
+    plain("prompt_open_workspace", [this] { workspaceDialog(false); });
+    plain("save_workspace_as", [this] { workspaceDialog(true); });
+    plain("close_workspace", [this] { closeWorkspace(); });
+    plain("prompt_open", [this] { openFileDialog(); });
+    plain("prompt_add_folder", [this] { addFolderDialog(); });
+    plain("clear_recent_files", [this] { clearRecentFiles(); });
+    plain("close_unmodified", [this] { saveCurrentTab(); for (size_t i = tabs_.size(); i-- > 0;) if (!tabs_[i].dirty) closeTab(i); });
+    plain("toggle_overwrite", [this] { overwrite_ = !overwrite_; });
+    plain("next_field", [this] { advanceSnippet(true); });
+    plain("prev_field", [this] { advanceSnippet(false); });
+    plain("view_resource", [this] { openPackageFilePicker(); });
+    plain("edit_settings", [this] { openSettingsSplit(); });
+    plain("show_about_window", [this] { showAbout(); });
+    plain("commit_completion", [this] { if (acActive_) acceptAutocomplete(); });
+    plain("hide_auto_complete", [this] { acActive_ = false; });
+    plain("hide_overlay", [this] { goto_.active = false; commandPalette_.active = false; });
+    plain("hide_panel", [this] { find_.active = false; consoleOpen_ = false; });
+    plain("hide_popup", [this] { pluginPopup_.active = false; });
+    plain("toggle_case_sensitive", [this] { find_.caseSensitive = !find_.caseSensitive; findAllMatches(); });
+    plain("toggle_regex", [this] { find_.regex = !find_.regex; findAllMatches(); });
+    plain("toggle_whole_word", [this] { find_.wholeWord = !find_.wholeWord; findAllMatches(); });
+    plain("toggle_preserve_case", [this] { find_.preserveCase = !find_.preserveCase; });
+    plain("replace_all", [this] { doReplaceAll(); });
+    withArgs("convert_ident_case", [=](const json& a) {
+        std::string to = text(a, "case", "snake");
+        convertIdentifierCase(to == "camel" ? 0 : to == "pascal" ? 1 : to == "kebab" ? 3 : 2);
+    });
+    withArgs("permute_selection", [=](const json& a) {
+        std::string how = text(a, "operation", "reverse");
+        permuteSelections(how == "unique" ? 3 : how == "shuffle" ? 4 : 2);
+    });
+    withArgs("set_line_ending", [=](const json& a) {
+        std::string type = text(a, "type", "unix");
+        if (type == "cr") useMacLineEndings(); else convertLineEndings(type == "windows");
+    });
+    withArgs("set_encoding", [=](const json& a) { saveWithEncoding(text(a, "encoding", "UTF-8")); });
+    withArgs("reopen", [=](const json& a) { reopenWithEncoding(text(a, "encoding", "UTF-8")); });
+    withArgs("set_max_columns", [=](const json& a) { setMaxColumns(static_cast<size_t>(std::max(1, integer(a, "columns", 1)))); });
+    withArgs("set_setting", [=](const json& a) {
+        std::string setting = text(a, "setting", "");
+        if (setting.empty() || !a.contains("value")) return;
+        SettingsManager::instance().set(setting, a["value"]);
+        SettingsManager::instance().save();
+        applyLiveSettings();
+    });
+    withArgs("open_url", [=](const json& a) { std::string url = text(a, "url", ""); if (url.rfind("http", 0) == 0) SDL_OpenURL(url.c_str()); });
+    withArgs("open_recent_file", [=](const json& a) { openRecentFile(static_cast<size_t>(std::max(0, integer(a, "index", 0)))); });
+    withArgs("select_bookmark", [=](const json& a) {
+        size_t index = static_cast<size_t>(std::max(0, integer(a, "index", 0)));
+        if (index >= bookmarks_.size()) return;
+        selections_.clear(); selections_.emplace_back(lineStartForLine(static_cast<size_t>(*std::next(bookmarks_.begin(), static_cast<std::ptrdiff_t>(index)))));
+        ensureCursorVisible();
+    });
     withArgs("toggle_setting", [=](const json& a) {
         std::string setting = text(a, "setting", "");
         if (setting == "spell_check") { toggleSpellCheck(); return; }
@@ -213,7 +295,7 @@ void Application::registerCommandHandlers() {
     withArgs("move_to_neighboring_group", [=](const json& a) { moveFileToNeighboringGroup(flag(a, "forward", true)); });
     withArgs("select_by_index", [=](const json& a) { selectTabByIndex(static_cast<size_t>(std::max(0, integer(a, "index", 0)))); });
     plain("select_last_tab", [this] { selectLastTab(); });
-    plain("wrap_lines", [this] { wrapParagraph(80); });
+    withArgs("wrap_lines", [=](const json& a) { wrapParagraph(integer(a, "width", 80)); });
     plain("set_mark", [this] { setMark(); });
     plain("select_to_mark", [this] { selectToMark(); });
     plain("delete_to_mark", [this] { deleteToMark(); });
@@ -237,6 +319,11 @@ void Application::registerCommandHandlers() {
     plain("sort_selection", [this] { permuteSelections(0); });
     plain("select_color_scheme", [this] { openColorSchemePicker(); });
     plain("select_theme", [this] { openUiThemePicker(); });
+    plain("choose_font", [this] { openFontPicker(); });
+    plain("show_index_status", [this] { openIndexStatus(); });
+    plain("show_scope_name", [this] { showScopeName(); });
+    plain("reveal_in_side_bar", [this] { revealInSidebar(); });
+    plain("edit_syntax_settings", [this] { openSyntaxSettings(); });
     plain("customize_color_scheme", [this] { customizeColorScheme(); });
     plain("new_plugin", [this] { newPlugin(); });
     plain("new_snippet", [this] { newSnippet(); });

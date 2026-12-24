@@ -2,6 +2,7 @@
 #include <GL/glew.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -23,8 +24,10 @@ public:
     FontAtlas& operator=(const FontAtlas&) = delete;
     bool init(const std::string& fontPath, int fontSize = 16, float backingScale = 1.f, bool bold = false);
     void destroy();
+    // Interface text: a proportional face with fractional advances, tight line metrics and scaled text drawn at its real size.
+    void setProportional(bool on) { proportional_ = on; }
     void setKeepRegularAdvance(bool keep) { keepRegularAdvance_ = keep; }
-    const AtlasGlyph& getGlyph(uint32_t codepoint);
+    const AtlasGlyph& getGlyph(uint32_t codepoint, uint32_t phase = 0);
     static size_t visibleGlyphReserve(size_t textSize, float clipLeft, float clipRight, float minGlyphAdvance) {
         if (textSize == 0 || clipRight <= clipLeft || minGlyphAdvance <= 0.f) return 0;
         size_t visible = static_cast<size_t>((clipRight - clipLeft) / minGlyphAdvance) + 8;
@@ -44,7 +47,14 @@ public:
     GLuint atlasTexture() const { return atlasTex_; }
     float backingScale() const { return backingScale_; }
 private:
-    void loadGlyph(uint32_t cp);
+    void loadGlyph(uint32_t cp, uint32_t phase = 0);
+    static constexpr uint32_t kPhases = 4;
+    uint32_t snap(float& x) const;
+    FontAtlas* sized(float scale);
+    std::unordered_map<int, std::unique_ptr<FontAtlas>> sizes_;
+    std::string fontPath_;
+    int fontSize_ = 0;
+    bool proportional_ = false;
     bool loadFallbackFace(int fontSize);
     bool uploadAtlas();
     FT_Library ftLib_ = nullptr;

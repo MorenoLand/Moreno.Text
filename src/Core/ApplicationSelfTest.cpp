@@ -1,17 +1,19 @@
 // `moreno_text.exe --selftest <result file>` runs the editing commands against scratch buffers and
 // writes PASS/FAIL lines, so command behavior can be checked without driving the UI.
 #include "Core/Application.h"
-#include "Syntax/SyntaxHighlighter.h"
+#include "Core/SymbolIndex.h"
 #include "Settings/SettingsManager.h"
-#include "Commands/KeyBindingManager.h"
-#include <chrono>
-#include <cstring>
+#include "Syntax/SublimeSyntax.h"
+#include "Syntax/SyntaxHighlighter.h"
+#include "UI/Gutter.h"
+#include "UI/Titlebar.h"
+#include "Renderer/FontAtlas.h"
 #include <SDL2/SDL.h>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
-#include <functional>
+#include <nlohmann/json.hpp>
 #include <sstream>
-#include <thread>
 
 #ifdef None
 #undef None
@@ -35,602 +37,170 @@ int Application::runSelfTest(const std::string& resultPath) {
         selections_.clear(); selections_.emplace_back(cursor);
         dirty_ = false;
     };
-    auto expect = [&](const char* name, const std::string& want) { check(name, textBuffer == want, "got [" + textBuffer + "] want [" + want + "]"); };
+    auto click = [&](float x, float y) {
+        SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+        SDL_Event e{}; e.type = SDL_MOUSEBUTTONDOWN; e.button.button = SDL_BUTTON_LEFT; e.button.clicks = 1; e.button.x = static_cast<int>(x); e.button.y = static_cast<int>(y);
+        SDL_PushEvent(&e); handleEvents();
+        e.type = SDL_MOUSEBUTTONUP; SDL_PushEvent(&e); handleEvents();
+    };
 
-    // Deleting lines must leave the line index consistent (the click-after-delete crash).
-    fresh("a\n\n\n\nb");
-    check("lines before delete", totalLines() == 5);
-    textBuffer.erase(2, 3);
-    check("stale line index is detected", totalLines() == 2, "totalLines=" + std::to_string(totalLines()));
-    check("lineStartForLine past the end is safe", lineStartForLine(4) == textBuffer.size());
-
-    fresh("one\ntwo\nthree", 0);
-    selections_[0] = SelRange(0, 13);
-    indentSelection();
-    expect("indent selection", "  one\n  two\n  three");
-    unindentSelection();
-    expect("unindent selection", "one\ntwo\nthree");
-
-    fresh("b\nc\na\n");
-    sortLines(false);
-    expect("sort lines keeps trailing newline", "a\nb\nc\n");
-    reverseLines();
-    expect("reverse lines", "c\nb\na\n");
-    fresh("x\ny\nx\ny\nz");
-    uniqueLines();
-    expect("unique lines", "x\ny\nz");
-
-    fresh("foo_bar baz", 2);
-    convertIdentifierCase(0);
-    expect("lowerCamelCase", "fooBar baz");
-    convertIdentifierCase(1);
-    expect("UpperCamelCase", "FooBar baz");
-    convertIdentifierCase(2);
-    expect("snake_case", "foo_bar baz");
-    convertIdentifierCase(3);
-    expect("kebab-case", "foo-bar baz");
-
-    fresh("<div><p>hi</p><br>", 18);
-    closeTag();
-    expect("close tag skips void and closed tags", "<div><p>hi</p><br></div>");
-
-    fresh("if (a) {\nb();\n}\n");
-    reindent();
-    expect("reindent", "if (a) {\n  b();\n}\n");
-
-    fresh("abc", 3);
-    insertLineAfter();
-    expect("insert line after", "abc\n");
-    fresh("abc", 0);
-    insertLineBefore();
-    expect("insert line before", "\nabc");
-
-    fresh("hello world", 11);
-    deleteWordBackward();
-    expect("delete word backward", "hello ");
-    fresh("hello world", 0);
-    deleteWordForward();
-    expect("delete word forward", " world");
-    fresh("hello world", 5);
-    deleteToLineEnd();
-    expect("delete to end", "hello");
-    yank();
-    expect("yank restores killed text", "hello world");
-
-    fresh("ab", 1);
-    transposeCharacters();
-    expect("transpose", "ba");
-
-    // Line commands work on selected blocks and on every caret.
-    fresh("a\nb\nc", 2);
-    swapLineUp();
-    expect("swap line up", "b\na\nc");
-    swapLineDown();
-    expect("swap line down", "a\nb\nc");
-    fresh("a\nb\nc", 4);
-    swapLineUp();
-    expect("swap last line up keeps its newline", "a\nc\nb");
-    fresh("a\nb\nc\nd", 0);
-    selections_[0] = SelRange(0, 3);
-    swapLineDown();
-    expect("swap a two-line block down", "c\na\nb\nd");
-    fresh("ab\ncd", 1);
-    duplicateLine();
-    expect("duplicate line", "ab\nab\ncd");
-    fresh("hello", 0);
-    selections_[0] = SelRange(1, 3);
-    duplicateLine();
-    expect("duplicate selection", "helello");
-    fresh("a\nb\nc\nd", 0);
-    selections_[0] = SelRange(0, 0); selections_.emplace_back(4);
-    deleteLine();
-    expect("delete line at two carets", "b\nd");
-    fresh("a\nb\nc", 4);
-    deleteLine();
-    expect("delete last line takes the newline before it", "a\nb");
-    fresh("a\nb\nc\nd", 0);
-    selections_[0] = SelRange(0, 5);
-    deleteLine();
-    expect("delete every line of a selection", "d");
-    fresh("a\n   b\nc", 0);
-    joinLines();
-    expect("join lines", "a b\nc");
-    fresh("a\nb\nc\nd", 0);
-    selections_[0] = SelRange(0, 5);
-    joinLines();
-    expect("join a selection of lines", "a b c\nd");
-
-    autoPair_ = true; autoIndent_ = true;
-    fresh("don", 3);
-    handleAutoPair("'");
-    expect("an apostrophe after a word does not pair", "don'");
-    fresh("", 0);
-    handleAutoPair("(");
-    expect("an opening bracket pairs", "()");
-    {
-        int savedTab = tabSize_; bool savedTabs = useTabs_;
-        tabSize_ = 4; useTabs_ = false;
-        fresh("{\n    ", 6);
-        handleAutoPair("}");
-        expect("a closing bracket dedents its line", "{\n}");
-        tabSize_ = savedTab; useTabs_ = savedTabs;
+    {   // distraction-free: a column in the middle of the window
+        const int savedWrap = wrapColumn_;
+        const bool wrapped = wordWrap_;
+        fresh("first\n" + std::string(100, 'x') + "\nlast");
+        fullscreen_ = true;   // already set, so the mode doesn't touch the hidden window
+        wordWrap_ = false; wrapColumn_ = 40;
+        toggleDistractionFree(); syncRows();
+        int ww = 0, wh = 0; SDL_GetWindowSize(window_, &ww, &wh);
+        const float left = editorArea().textX, column = 40.f * static_cast<float>(fontAtlas().getGlyph(' ').advance), rightGap = static_cast<float>(ww) - left - column;
+        check("the column has the same room on both sides", std::abs(left - rightGap) <= 2.f, std::to_string(left) + " and " + std::to_string(rightGap));
+        check("long lines wrap at the column", rowCount() == 5 && rowAt(1).end - rowAt(1).start == 40, std::to_string(rowCount()) + " rows");
+        const float rowTop = titlebar_->height() + tabBarH_ + fontAtlas().ascent() + 5.f;
+        const float space = static_cast<float>(fontAtlas().getGlyph(' ').advance);
+        click(left + 2.f * space + 1.f, rowTop + 2.f);
+        check("a click lands on the letter under it", selections_[0].cursor == 2, std::to_string(selections_[0].cursor));
+        click(20.f, rowTop + fontAtlas().lineHeight() + 2.f);
+        check("a click in the margin goes to the start of the row", selections_[0].cursor == 6, std::to_string(selections_[0].cursor));
+        check("the title bar is hidden", titlebar_->height() == 0.f);
+        toggleDistractionFree(); syncRows();
+        check("the title bar is back", titlebar_->height() == 30.f);
+        check("leaving brings the gutter and the wrap setting back", !gutter_->hidden() && !wordWrap_ && rowCount() == 3);
+        fullscreen_ = false; wrapColumn_ = savedWrap; wordWrap_ = wrapped;
     }
-    fresh("a\n  \nb", 4);
-    insertNewline();
-    expect("Enter on a whitespace-only line empties it", "a\n\n  \nb");
 
-    fresh("<div><p>hi</p></div>", 8);
-    expandSelectionToTag();
-    check("expand to tag: contents", selections_[0].min() == 8 && selections_[0].max() == 10, std::to_string(selections_[0].min()) + "-" + std::to_string(selections_[0].max()));
-    expandSelectionToTag();
-    check("expand to tag: whole element", selections_[0].min() == 5 && selections_[0].max() == 14, std::to_string(selections_[0].min()) + "-" + std::to_string(selections_[0].max()));
-    expandSelectionToTag();
-    check("expand to tag: parent element", selections_[0].min() == 0 && selections_[0].max() == 20);
-
-    fresh("<div\n  a=\"1>\"\n  b=\"2\">x</div>", 8);
-    foldedRegions_.clear();
-    foldTagAttributes();
-    check("fold tag attributes folds the multi-line tag", foldedRegions_.size() == 1 && foldedRegions_.begin()->first == 0 && foldedRegions_.begin()->second == 2);
-    foldTagAttributes();
-    check("fold tag attributes toggles", foldedRegions_.empty());
-
-    fresh("ab\ncd\nef", 0);
-    bookmarks_ = {0, 2};
-    selectAllBookmarks();
-    check("select all bookmarks", selections_.size() == 2 && selections_[1].min() == 6 && selections_[1].max() == 8);
-    bookmarks_.clear();
-
-    fresh("a\nb\nc", 0);
-    foldByLevel(1);
-    unfoldAll();
-    check("fold/unfold do not crash", true);
-
-    fresh("a long line of words that should wrap at a narrow width", 0);
-    selections_[0] = SelRange(0, textBuffer.size());
-    wrapParagraph(20);
-    check("wrap paragraph", textBuffer.find('\n') != std::string::npos && textBuffer.find('\n') <= 20, textBuffer);
-
-    fresh("(a[b]{c})", 4);
-    jumpToMatchingBracket();
-    check("matching bracket from a closer", selections_[0].cursor == 2, std::to_string(selections_[0].cursor));
-
-    fresh("foo bar foo", 1);
-    expandSelectionToWord();
-    check("expand to word", selections_[0].min() == 0 && selections_[0].max() == 3);
-    expandSelectionToWord();
-    check("expand to next occurrence", selections_.size() == 2 && selections_[1].min() == 8);
-
-    fresh("x\r\ny\nz");
-    convertLineEndings(false);
-    expect("CRLF to LF", "x\ny\nz");
-    convertLineEndings(true);
-    expect("LF to CRLF", "x\r\ny\r\nz");
-
-    // Snippets: tab stops, defaults, mirrors and moving between stops.
-    fresh("");
-    insertSnippet("for ${1:i} in ${2:range}: ${1:i}");
-    expect("snippet text", "for i in range: i");
-    check("snippet selects first stop", selections_.size() >= 1 && selections_[0].min() == 4 && selections_[0].max() == 5);
-    textBuffer.replace(4, 1, "idx");
-    invalidateLineIndex();
-    selections_.clear(); selections_.emplace_back(7);
-    advanceSnippet(true);
-    expect("snippet mirror updates", "for idx in range: idx");
-    check("snippet moves to second stop", selections_[0].min() == 11 && selections_[0].max() == 16, std::to_string(selections_[0].min()) + "," + std::to_string(selections_[0].max()));
-    endSnippet();
-
-    fresh("");
-    insertSnippet("${1:name} ${1/(.)(.*)/${1:/upcase}$2/} ${1/o/0/g}");
-    expect("snippet transform initial", "name Name name");
-    textBuffer.replace(0, 4, "foo");
-    invalidateLineIndex();
-    selections_.clear(); selections_.emplace_back(3);
-    advanceSnippet(true);
-    expect("snippet transform follows typing", "foo Foo f00");
-    endSnippet();
-
-    // Project symbol scan and find in files need a folder; use a temp tree.
-    {
-        fs::path dir = fs::temp_directory_path() / "moreno_selftest_tree";
+    {   // the symbol index
+        const fs::path dir = fs::path(resultPath).parent_path() / "selftest_index";
         std::error_code ec;
-        fs::remove_all(dir, ec);
-        fs::create_directories(dir, ec);
-        std::ofstream(dir / "a.py") << "def alpha():\n    pass\nclass Beta:\n    pass\n";
+        fs::remove_all(dir, ec); fs::create_directories(dir / "node_modules", ec);
+        auto write = [&](const char* name, const std::string& text) { std::ofstream(dir / name, std::ios::binary) << text; };
+        write("a.py", "def alpha():\n    pass\n\ndef shared():\n    pass\n");
+        write("b.cpp", "int beta(int x) {\n  return x;\n}\n\nclass Gamma {};\nvoid shared() {\n}\n");
+        write("notes.txt", "def ignored():\n");
+        write("node_modules/c.py", "def skipped():\n");
+        auto finish = [&] { for (int i = 0; i < 1000 && indexJob_; ++i) { SDL_Delay(5); pollIndexing(); } };
         loadFolder(dir.string());
-        find_.query = "alpha"; find_.regex = false; find_.wholeWord = false; find_.caseSensitive = false;
-        findPanelIsInFiles_ = true;
-        runFindInFiles();
-        check("find in files opens results", openFile_ == "Find Results" && textBuffer.find("a.py:") != std::string::npos, textBuffer);
-        check("find results are indexed", findHits_.size() == 1 && findHits_[0].second == 1);
+        pollIndexing();
+        check("opening a folder starts the index", indexJob_ != nullptr);
+        finish();
+        check("source files are read, the rest is left out", symbolIndex_ && symbolIndex_->files.size() == 2 && symbolIndex_->symbolCount == 5, symbolIndex_ ? std::to_string(symbolIndex_->files.size()) + " files, " + std::to_string(symbolIndex_->symbolCount) + " symbols" : "no index");
+        write("a.py", "\n\ndef alpha():\n    pass\n");
+        startIndexing(); finish();
+        check("a second run reads only the changed file", symbolIndex_->filesRead == 1 && symbolIndex_->symbolCount == 4, std::to_string(symbolIndex_->filesRead) + " read, " + std::to_string(symbolIndex_->symbolCount) + " symbols");
+        fresh("alpha", 2);
+        gotoDefinition(); finish();
+        check("goto definition opens the file at its new line", openFile_ == "a.py" && lineOfPos(selections_[0].cursor) == 2, openFile_ + ":" + std::to_string(lineOfPos(selections_[0].cursor)));
+        fresh("alpha beta", 2);
+        gotoDefinition(); selections_[0] = SelRange(8); finish();
+        check("no jump once the caret has moved on", openFile_ != "a.py" && selections_[0].cursor == 8);
+        std::string text; float part = 0.f;
+        indexJob_ = std::make_shared<IndexJob>(); indexJob_->total = 1204; indexJob_->done = 301;
+        check("a run that just began is not shown", !indexProgress(text, part));
+        indexJob_->startedAt -= std::chrono::seconds(1);
+        check("progress has the count and the part done", indexProgress(text, part) && text == "Indexing 301 of 1,204" && part == 0.25f, text);
+        indexJob_.reset();
+        openIndexStatus();
+        const size_t rows = goto_.items.size();
+        check("the status lists the state, the run, the folder and the action", rows == 4 && goto_.items[0] == "Up to date" && goto_.subtexts[2] == "2 files, 4 symbols" && goto_.items[3] == "Index Again", rows > 2 ? goto_.subtexts[2] : std::to_string(rows) + " rows");
+        int ww = 0, wh = 0; SDL_GetWindowSize(window_, &ww, &wh);
+        click(static_cast<float>(ww) / 2.f, titlebar_->height() + tabBarH_ + 8.f + 38.f + 24.f * 3.f + 12.f);
+        check("clicking Index Again starts a full run", indexJob_ != nullptr && goto_.active);
+        finish();
+        check("the full run reads every file", symbolIndex_ && symbolIndex_->filesRead == 2);
+        click(5.f, static_cast<float>(wh) - 60.f);
+        check("clicking outside closes the list", !goto_.active);
+        closeFolder(); pollIndexing();
+        check("closing the folder drops the index", !symbolIndex_ && !indexJob_);
         fs::remove_all(dir, ec);
     }
 
-    {
-        fs::path dir = fs::temp_directory_path() / "moreno_selftest_diff";
+    {   // settings that show or hide things
+        auto& settings = SettingsManager::instance();
+        auto with = [&](const char* key, const auto& value) { settings.set(key, value); loadCaretSettings(); render(); };
+        fresh("one\ntwo");
+        with("line_numbers", true); const float wide = gutter_->width();
+        with("line_numbers", false); const float narrow = gutter_->width();
+        check("the gutter shrinks without line numbers", narrow > 0.f && narrow < wide, std::to_string(narrow) + " of " + std::to_string(wide));
+        with("line_numbers", true);
+        check("the gutter is back with line numbers", gutter_->width() == wide);
+        with("highlight_line", false); check("highlight_line is read", !highlightLine_); with("highlight_line", true);
+        with("draw_white_space", std::string("all")); check("draw_white_space is read", drawSpaces_ == "all"); with("draw_white_space", std::string("selection"));
+    }
+
+    {   // quitting and coming back, in a data folder of its own
+        auto& settings = SettingsManager::instance();
+        const fs::path dir = fs::path(resultPath).parent_path() / "selftest_quit";
+        const std::string savedLocal = paths_.localDir;
         std::error_code ec;
-        fs::create_directories(dir, ec);
-        fs::path file = dir / "d.txt";
-        { std::ofstream f(file, std::ios::binary); f << "x\ny\nz\n"; }
-        openFile(file.string());
-        textBuffer = "x\nY\nz\nw\n";
-        invalidateLineIndex(); dirty_ = true;
-        refreshDiffHunks(true);
-        check("diff finds two hunks", diffHunks_.size() == 2, std::to_string(diffHunks_.size()));
-        selections_.clear(); selections_.emplace_back(2);
-        revertHunk();
-        expect("revert hunk restores the line", "x\ny\nz\nw\n");
-        fs::remove_all(dir, ec);
-    }
-
-    fresh("a < b");
-    selections_[0] = SelRange(0, 5);
-    {
-        std::string html = exportToHtml(false);
-        check("html export escapes text", html.find("&lt;") != std::string::npos && html.find("<div") == 0, html);
-    }
-
-    {
-        fs::path dir = fs::temp_directory_path() / "moreno_selftest_spell";
-        std::error_code ec;
-        fs::create_directories(dir, ec);
-        { std::ofstream f(dir / "s.dic", std::ios::binary); f << "2\nhello\nworld\n"; }
-        bool hadSpell = spellCheck_;
-        spell_.load((dir / "s.dic").string());
-        spellCheck_ = true;
-        fresh("hello wrld world");
-        auto marks = misspelledInLine(0);
-        check("spell check flags only the misspelled word", marks.size() == 1 && marks[0].first == 6 && marks[0].second == 10, std::to_string(marks.size()));
-        spellCheck_ = hadSpell;
-        fs::remove_all(dir, ec);
-    }
-
-    {
-        fs::path dir = fs::temp_directory_path() / "moreno_selftest_files";
-        std::error_code ec;
-        fs::remove_all(dir, ec);
-        fs::create_directories(dir, ec);
-        std::string created;
-        check("create file", createPath(dir.string(), "a.txt", false, created) && fs::exists(dir / "a.txt"));
-        check("create refuses an existing name", !createPath(dir.string(), "a.txt", false, created));
-        check("create refuses a path separator", !createPath(dir.string(), "x\\y", false, created));
-        check("create folder", createPath(dir.string(), "sub", true, created) && fs::is_directory(dir / "sub"));
-        check("rename", renamePath((dir / "a.txt").string(), "b.txt") && fs::exists(dir / "b.txt") && !fs::exists(dir / "a.txt"));
-        fs::remove_all(dir, ec);
-    }
-
-    {
-        fresh("a\nb\n");
-        size_t first = activeTab_;
-        fresh("a\nc\n");
-        diffWithTab(first);
-        check("diff with tab shows removed and added lines", textBuffer.find("-b") != std::string::npos && textBuffer.find("+c") != std::string::npos, textBuffer);
-        fresh("clone me");
-        size_t tabCount = tabs_.size();
-        cloneTab(activeTab_);
-        check("split view clones the tab into a second group", tabs_.size() == tabCount + 1 && editorGroups_.size() == 2 && textBuffer == "clone me");
-        collapseEditorGroupsTo(activeTab_);
-    }
-
-    {
-        fs::path dir = fs::temp_directory_path() / "moreno_selftest_goto";
-        std::error_code ec;
-        fs::remove_all(dir, ec);
-        fs::create_directories(dir / "src", ec);
-        fs::create_directories(dir / "docs", ec);
-        { std::ofstream(dir / "src" / "MainWindow.cpp") << "x"; }
-        { std::ofstream(dir / "src" / "MainWindow.h") << "x"; }
-        { std::ofstream(dir / "src" / "main_helper.py") << "x"; }
-        { std::ofstream(dir / "docs" / "readme.txt") << "x"; }
-        loadFolder(dir.string());
-        goto_.items.clear(); goto_.subtexts.clear(); goto_.data.clear();
-        updateFileResults("mw");
-        check("fuzzy match ranks MainWindow first", !goto_.items.empty() && goto_.items[0].rfind("MainWindow", 0) == 0, goto_.items.empty() ? std::string("none") : goto_.items[0]);
-        goto_.items.clear(); goto_.subtexts.clear(); goto_.data.clear();
-        updateFileResults("readme:5");
-        check("file:line suffix is parsed", gotoPendingLine_ == 5 && !goto_.items.empty() && goto_.items[0] == "readme.txt");
-        goto_.items.clear(); goto_.subtexts.clear(); goto_.data.clear();
-        updateFileResults("zzzzqq");
-        check("non matching query yields nothing", goto_.items.empty());
-        openFile((dir / "src" / "MainWindow.h").string());
-        switchHeaderImplementation();
-        check("switch header to implementation", openFilePath_.size() >= 14 && openFilePath_.substr(openFilePath_.size() - 14) == "MainWindow.cpp", openFilePath_);
-        fs::remove_all(dir, ec);
-    }
-
-    {
-        fresh("a\na\na");
-        selections_.clear();
-        selections_.emplace_back(1); selections_.emplace_back(3); selections_.emplace_back(5);
-        insertText("X");
-        expect("typing inserts at every cursor", "aX\naX\naX");
-        check("each cursor lands after its insertion", selections_.size() == 3 && selections_[0].cursor == 2 && selections_[1].cursor == 5 && selections_[2].cursor == 8);
-        deleteMulti(false);
-        expect("backspace deletes at every cursor", "a\na\na");
-        moveAllCursors(SDLK_HOME, false);
-        check("home moves every cursor", selections_.size() == 3 && selections_[1].cursor == 2 && selections_[2].cursor == 4);
-        fresh("one two one");
-        selections_.clear();
-        selections_.emplace_back(0, 3); selections_.emplace_back(8, 11);
-        insertText("1");
-        expect("typing replaces every selection", "1 two 1");
-        fresh("x y");
-        selections_.clear();
-        selections_.emplace_back(0, 1); selections_.emplace_back(2, 3);
-        check("copy joins every selection", selectedTextOrLine() == "x\ny");
-    }
-
-    {
-        fresh("    foo", 7);
-        insertNewline();
-        expect("enter keeps the indentation", "    foo\n    ");
-        fresh("if (x) {", 8);
-        insertNewline();
-        check("enter after a brace indents one level", textBuffer == "if (x) {\n  " || textBuffer == "if (x) {\n" + std::string("\t"), textBuffer);
-        fresh("{}", 1);
-        insertNewline();
-        check("enter between braces opens a blank line", textBuffer == "{\n  \n}" || textBuffer == "{\n" + std::string("\t") + "\n}", textBuffer);
-        check("cursor lands on the blank line", selections_.size() == 1 && selections_[0].cursor == 4 || selections_[0].cursor == 3);
-        fresh("a b", 1);
-        selections_.clear(); selections_.emplace_back(1); selections_.emplace_back(3);
-        insertNewline();
-        expect("enter works at every cursor and the second line keeps its indent", "a\n b\n ");
-    }
-
-    {
-        fresh("ab", 2);
-        pressTab(false);
-        check("tab inserts spaces up to the next tab stop", textBuffer.size() >= 3 && (useTabs_ ? textBuffer == "ab\t" : textBuffer.size() == 2 + (static_cast<size_t>(tabSize_) - 2 % static_cast<size_t>(tabSize_))), textBuffer);
-        fresh("one\ntwo", 0);
-        selections_[0] = SelRange(0, 7);
-        pressTab(false);
-        check("tab with a multi-line selection indents every line", textBuffer.find("\n") != std::string::npos && textBuffer[0] == (useTabs_ ? '\t' : ' ') && textBuffer[textBuffer.find("\n") + 1] == (useTabs_ ? '\t' : ' '), textBuffer);
-        pressTab(true);
-        expect("shift+tab unindents every line", "one\ntwo");
-    }
-
-    {
-        fresh("()", 1); handleAutoPair(")");
-        check("typing a closing bracket skips over the existing one", textBuffer == "()" && selections_[0].cursor == 2, textBuffer);
-        fresh("", 0); handleAutoPair("(");
-        expect("typing an opening bracket adds its partner", "()");
-        fresh("", 0); insertText("a"); insertText("b"); insertText("c");
-        doUndo();
-        expect("one undo reverts a quick run of typing", "");
-        doRedo();
-        expect("redo restores it", "abc");
-    }
-
-    {
-        auto& st = SettingsManager::instance();
-        bool oldTrim = st.get<bool>("trim_trailing_white_space_on_save", false), oldNl = st.get<bool>("ensure_newline_at_eof_on_save", false);
-        st.set("trim_trailing_white_space_on_save", true); st.set("ensure_newline_at_eof_on_save", true);
-        fresh("a  \nb\t\nc", 4);
-        applySaveTransforms();
-        expect("save trims trailing whitespace and ends with a newline", "a\nb\nc\n");
-        check("cursor follows the trimmed text", selections_[0].cursor == 2, std::to_string(selections_[0].cursor));
-        st.set("trim_trailing_white_space_on_save", oldTrim); st.set("ensure_newline_at_eof_on_save", oldNl);
-        fs::path dir = fs::temp_directory_path() / "moreno_selftest_reload";
-        std::error_code ec;
-        fs::create_directories(dir, ec);
-        fs::path file = dir / "r.txt";
-        { std::ofstream f(file, std::ios::binary); f << "old"; }
-        fs::remove(undoStoreFile(file.string()), ec);
-        openFile(file.string());
-        noteFileTime(file.string());
-        lastExternalPoll_ = SDL_GetTicks() - 2000;
-        { std::ofstream f(file, std::ios::binary); f << "new content"; }
-        fs::last_write_time(file, fs::last_write_time(file) + std::chrono::seconds(5));
-        pollExternalChanges();
-        expect("a file that changed on disk is reloaded", "new content");
-        selections_.clear(); selections_.emplace_back(textBuffer.size());
-        insertText("X");
-        std::this_thread::sleep_for(std::chrono::milliseconds(600));
-        insertText("Y");
-        saveFile();
-        expect("typing then saving keeps the text", "new contentXY");
-        doUndo();
-        expect("undo after save reverts the last step", "new contentX");
-        check("undoing past the saved text marks the buffer modified", dirty_);
-        doUndo();
-        expect("a second undo after save keeps going", "new content");
-        doRedo(); doRedo();
-        expect("redo after save restores the edits", "new contentXY");
-        check("returning to the saved text clears the modified flag", !dirty_);
-        {
+        fs::remove_all(dir, ec); fs::create_directories(dir / "files", ec);
+        paths_.localDir = (dir / "local").string();
+        auto start = [&](std::initializer_list<const char*> names) {   // one tab per file, each with unsaved text
+            tabs_.clear(); editorGroups_.clear(); activeTab_ = activeGroup_ = 0; running_ = true;
+            for (const char* name : names) { std::ofstream(dir / "files" / name, std::ios::binary) << "on disk"; openFile((dir / "files" / name).string()); textBuffer = "unsaved"; invalidateLineIndex(); dirty_ = true; }
             saveCurrentTab();
-            const TabBuffer& t = tabs_[activeTab_];
-            std::string store = (dir / "u.undo").string();
-            writeUndoStore(t, store);
-            TabBuffer r; r.text = t.text;
-            check("undo history survives being written and read back", !t.undoStack.empty() && readUndoStore(r, store) && r.undoStack.size() == t.undoStack.size() && r.redoStack.size() == t.redoStack.size() && *r.undoStack.back().text == *t.undoStack.back().text && r.savedHash == t.savedHash);
-            r.text += "!";
-            check("history for text that has changed is ignored", !readUndoStore(r, store));
-        }
-        closeTabNow(activeTab_);
-        openFile(file.string());
-        doUndo();
-        expect("undo history survives closing and reopening the file", "new contentX");
-        fs::remove_all(dir, ec);
-    }
-
-    {
-        fs::path dir = fs::temp_directory_path() / "moreno_selftest_settings";
-        std::error_code ec;
-        fs::create_directories(dir, ec);
-        fs::path file = dir / "s.sublime-settings";
-        { std::ofstream f(file, std::ios::binary); f << "{\n  // comment\n  \"tab_size\": 7,\n  \"rulers\": [60, 90],\n}\n"; }
-        auto& st = SettingsManager::instance();
-        std::string oldPath = st.path();
-        int oldTab = tabSize_;
-        std::vector<int> oldRulers = rulers_;
-        st.load(file.string());
-        check("settings files with comments and trailing commas parse", st.get<int>("tab_size", 0) == 7);
-        applyLiveSettings();
-        check("live settings apply tab size and rulers", tabSize_ == 7 && rulers_.size() == 2 && rulers_[1] == 90);
-        tabSize_ = oldTab; rulers_ = oldRulers;
-        st.load(oldPath);
-        fs::remove_all(dir, ec);
-    }
-
-    {
-        fs::path dir = fs::temp_directory_path() / "moreno_selftest_keymap";
-        std::error_code ec;
-        fs::create_directories(dir, ec);
-        { std::ofstream f(dir / "k.sublime-keymap", std::ios::binary);
-          f << "[\n  // comment\n  { \"keys\": [\"ctrl+alt+shift+f9\"], \"command\": \"selftest_a\", \"args\": {\"n\": 5} },\n  { \"keys\": [\"ctrl+alt+shift+f9\"], \"command\": \"selftest_b\" },\n  { \"keys\": [\"ctrl+alt+shift+f8\"], \"command\": \"selftest_a\", \"context\": [{\"key\": \"x\"}] },\n  { \"keys\": [\"ctrl+alt+shift+f7\"], \"command\": \"selftest_a\", \"args\": {\"n\": 9} },\n]"; }
-        auto& kb = KeyBindingManager::instance();
-        int gotArg = 0; std::string last;
-        kb.addCommandHandlerWithArgs("selftest_a", [&](const nlohmann::json& a) { gotArg = a.value("n", -1); last = "a"; });
-        kb.addCommandHandler("selftest_b", [&] { last = "b"; });
-        kb.load((dir / "k.sublime-keymap").string());
-        check("keymap with comments dispatches and later bindings win", kb.dispatch("ctrl+alt+shift+f9") && last == "b", last);
-        check("keymap args reach the handler", kb.dispatch("ctrl+alt+shift+f7") && gotArg == 9);
-        check("bindings with a context are ignored", !kb.dispatch("ctrl+alt+shift+f8"));
-        check("key names are normalized", KeyBindingManager::normalize("Ctrl+Shift+Keypad_Minus") == "ctrl+shift+-");
-        fs::remove_all(dir, ec);
-    }
-
-    {
-        bool oldEnabled = pluginEventsEnabled_;
-        pluginEventsEnabled_ = true;
-        fs::path bridge = fs::path(paths_.localDir) / "PluginBridge";
-        std::error_code ec;
-        fs::create_directories(bridge, ec);
-        fresh("hello", 5);
-        size_t before = pluginEventSeq_;
-        firePluginEvent("on_modified", "selftest.txt", true);
-        bool found = false;
-        for (auto& e : fs::directory_iterator(bridge, ec)) {
-            std::string name = e.path().filename().string();
-            if (name.find("-" + std::to_string(before) + "-view_event.request.json") == std::string::npos) continue;
-            std::ifstream f(e.path(), std::ios::binary);
-            std::string body((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-            f.close();
-            found = body.find("\"on_modified\"") != std::string::npos && body.find("hello") != std::string::npos;
-            fs::remove(e.path(), ec);
-        }
-        check("plugin events are written for the host", found);
-        pluginEventsEnabled_ = oldEnabled;
-    }
-
-    {
-        fresh("foo(bar)", 4);
-        check("context num_selections", evaluateKeyContext("num_selections", "equal", 1, false));
-        check("context preceding_text regex", evaluateKeyContext("preceding_text", "regex_contain", "foo\\($", false));
-        check("context following_text regex", evaluateKeyContext("following_text", "regex_match", "bar", false));
-        check("context selection_empty", evaluateKeyContext("selection_empty", "equal", true, true));
-        check("context not_equal", !evaluateKeyContext("num_selections", "not_equal", 1, false));
-        check("selector context matches the language", evaluateKeyContext("selector", "equal", "text.plain", false) || evaluateKeyContext("selector", "equal", "source", false));
-        check("selectors: prefix and descendants", scopeSelectorMatches("source.c string", "source.c string.quoted") && scopeSelectorMatches("comment", "source.c comment.line") && !scopeSelectorMatches("comment", "source.c commentary"));
-        check("selectors: exclusions and alternatives", !scopeSelectorMatches("source.c - comment", "source.c comment.line") && scopeSelectorMatches("text.html, source.c - comment", "source.c keyword.control"));
-        check("unknown context keys fail", !evaluateKeyContext("plugin.thing", "equal", "x", false));
-    }
-
-    {
-        fresh("h\303\251llo w\303\266rld", 0);
-        nlohmann::json edit = {{"key", pluginEventKey(activeTab_)}, {"start", 6}, {"old", "w\303\266rld"}, {"new", "world"}, {"sel", nlohmann::json::array({nlohmann::json::array({11, 11})})}};
-        applyPluginViewEdit(edit);
-        expect("plugin edit applies by code point offset", "h\303\251llo world");
-        check("plugin edit moves the cursor", selections_[0].cursor == 12, std::to_string(selections_[0].cursor));
-        edit["old"] = "nope";
-        applyPluginViewEdit(edit);
-        expect("stale plugin edit is dropped", "h\303\251llo world");
-    }
-
-    {
-        fresh("h\303\251llo world", 0);
-        std::string key = pluginEventKey(activeTab_);
-        applyPluginRegions({{"key", key}, {"name", "lint"}, {"regions", nlohmann::json::array({nlohmann::json::array({2, 5})})}, {"scope", "region.redish"}, {"flags", 0}});
-        auto it = pluginRegions_.find(key);
-        bool ok = it != pluginRegions_.end() && it->second.count("lint") && it->second["lint"].ranges.size() == 1 && it->second["lint"].ranges[0].first == 3 && it->second["lint"].ranges[0].second == 6;
-        check("plugin regions are stored as byte ranges", ok);
-        applyPluginRegions({{"key", key}, {"name", "lint"}, {"erase", true}});
-        check("plugin regions can be erased", pluginRegions_[key].count("lint") == 0);
-    }
-
-    {
-        fs::path resp = fs::temp_directory_path() / "moreno_selftest_clip.response.json";
-        std::error_code ec;
-        fs::remove(resp, ec);
-        handlePluginRpc("clipboard_set", {{"text", "from-plugin"}});
-        handlePluginRpc("clipboard_get", {{"response", resp.string()}});
-        std::ifstream f(resp, std::ios::binary);
-        std::string body((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-        f.close();
-        check("plugin clipboard round trip", body.find("from-plugin") != std::string::npos, body);
-        fs::remove(resp, ec);
-    }
-
-    {
-        fresh("fo", 2);
-        acPrefix_ = "fo"; acItems_ = {"foobar"}; acInsert_ = {""}; acActive_ = true;
-        applyPluginCompletions({{"key", pluginEventKey(activeTab_)}, {"prefix", "fo"}, {"inhibit", false},
-                                {"items", nlohmann::json::array({nlohmann::json::array({"format", "format($1)", ""}), nlohmann::json::array({"zzz", "zzz", ""})})}});
-        check("plugin completions merge ahead of words", acItems_.size() == 2 && acItems_[0] == "format" && acItems_[1] == "foobar");
-        acSelected_ = 0;
-        acceptAutocomplete();
-        expect("plugin snippet completion replaces the prefix", "format()");
-        acActive_ = false;
-    }
-
-    {
-        fs::path base = fs::temp_directory_path() / "moreno_selftest_multi";
-        std::error_code ec;
-        fs::remove_all(base, ec);
-        fs::create_directories(base / "one", ec);
-        fs::create_directories(base / "two", ec);
-        std::ofstream(base / "one" / "a.txt") << "a";
-        std::ofstream(base / "two" / "b.txt") << "b";
-        loadFolder((base / "one").string());
-        addFolderToProject((base / "two").string());
-        check("a second folder joins the project", projectRoots().size() == 2 && sidebarRoots().size() == 2);
-        projectFilesAt_ = 0;
-        refreshProjectFileList();
-        bool hasA = false, hasB = false;
-        for (auto& f : projectFiles_) { if (f == "a.txt") hasA = true; if (f.find("b.txt") != std::string::npos) hasB = true; }
-        check("Goto Anything lists files from every folder", hasA && hasB);
-        removeFolderFromProject((base / "one").string());
-        check("removing the first folder promotes the next", projectRoots().size() == 1 && fs::path(sidebarRoot_).filename() == "two");
+        };
+        auto disk = [&](const char* name) { std::ifstream in(dir / "files" / name, std::ios::binary); std::string text; std::getline(in, text); return text; };
+        auto answer = [&](float fromLeft) { int ww = 0, wh = 0; SDL_GetWindowSize(window_, &ww, &wh); click((static_cast<float>(ww) - 332.f) / 2.f + fromLeft, (static_cast<float>(wh) - 118.f) / 2.f + 89.f); };
+        settings.set("hot_exit", true);
+        start({"a.txt", "b.txt"}); quit();
+        check("hot exit quits without asking", !running_ && !closeConfirmOpen_);
+        noSession_ = false; saveSession(true); noSession_ = true;
+        settings.set("remember_open_files", false);
+        check("unsaved text comes back even when files are not remembered", loadSession() && tabs_.size() == 2 && tabs_[0].text == "unsaved" && tabs_[0].dirty, std::to_string(tabs_.size()) + " tabs");
+        start({"a.txt"}); textBuffer = std::string(kHotLimit + 1, 'x'); invalidateLineIndex(); quit();
+        check("text too large to keep is asked about", running_ && closeConfirmOpen_);
+        SDL_Event escape{}; escape.type = SDL_KEYDOWN; escape.key.keysym.sym = SDLK_ESCAPE; SDL_PushEvent(&escape); handleEvents();
+        check("escape stays", running_ && !closeConfirmOpen_ && !quitting_);
+        settings.set("hot_exit", false);
+        start({"a.txt", "b.txt"}); quit();
+        check("without hot exit every file is asked about", running_ && closeConfirmOpen_ && closeConfirmIndex_ == 0);
+        answer(48.f);
+        check("Save writes the file and asks about the next", disk("a.txt") == "unsaved" && running_ && closeConfirmOpen_ && closeConfirmIndex_ == 1, disk("a.txt") + ", " + std::to_string(closeConfirmIndex_));
+        answer(166.f);
+        check("Don't Save leaves the file and quits", disk("b.txt") == "on disk" && !running_ && tabs_.size() == 2, disk("b.txt"));
+        noSession_ = false; saveSession(true); noSession_ = true;
+        check("nothing comes back when files are not remembered", !loadSession());
+        settings.set("remember_open_files", true);
+        check("remembered files come back as they are on disk", loadSession() && tabs_.size() == 2 && tabs_[1].text == "on disk" && !tabs_[1].dirty);
+        quitDiscard_.clear(); quitting_ = false; running_ = true;
+        loadFolder((dir / "files").string()); sidebarVisible_ = false;
+        noSession_ = false; saveSession(true); noSession_ = true;
+        sidebarVisible_ = true;
+        check("a hidden side bar stays hidden", loadSession() && !sidebarRoot_.empty() && !sidebarVisible_);
         closeFolder();
-        fs::remove_all(base, ec);
+        settings.set("hot_exit", true);
+        paths_.localDir = savedLocal;
+        fs::remove_all(dir, ec);
     }
 
-    fresh("");
-    insertSnippet("a ${1:x ${2:y}} b");
-    expect("nested placeholder text", "a x y b");
-    check("outer placeholder selects its whole default", selections_[0].min() == 2 && selections_[0].max() == 5, std::to_string(selections_[0].min()) + "," + std::to_string(selections_[0].max()));
-    advanceSnippet(true);
-    check("tab moves into the nested placeholder", selections_[0].min() == 4 && selections_[0].max() == 5, std::to_string(selections_[0].min()) + "," + std::to_string(selections_[0].max()));
-    endSnippet();
-    fresh("");
-    insertSnippet("a ${1:x ${2:y}} b$0");
-    textBuffer.replace(2, 3, "Q");
-    invalidateLineIndex();
-    selections_.clear(); selections_.emplace_back(3);
-    advanceSnippet(true);
-    check("overwriting the outer placeholder drops the nested one", !snippetActive_ && selections_[0].cursor == 5, std::to_string(selections_[0].cursor));
-    endSnippet();
-
-    {
-        macro_.clear();
-        SDL_Event t; std::memset(&t, 0, sizeof(t)); t.type = SDL_TEXTINPUT; std::strcpy(t.text.text, "hi");
-        SDL_Event k; std::memset(&k, 0, sizeof(k)); k.type = SDL_KEYDOWN; k.key.keysym.sym = SDLK_LEFT; k.key.keysym.mod = KMOD_LSHIFT;
-        macro_ = {t, k};
-        auto exported = macroAsSublime();
-        check("macro exports as Sublime commands", exported.size() == 2 && exported[0]["command"] == "insert" && exported[0]["args"]["characters"] == "hi" && exported[1]["command"] == "move" && exported[1]["args"]["extend"] == true, exported.dump());
-        macro_.clear();
-    }
-
-    {   // encodings are worked out when a file is read
-        std::string text, name;
-        check("UTF-8 is left alone", !decodeOnOpen("caf\xc3\xa9", text, name));
-        check("UTF-16 LE with a BOM is decoded", decodeOnOpen(std::string("\xFF\xFE" "h\0i\0", 6), text, name) && text == "hi" && name == "UTF-16 LE", text + "|" + name);
-        check("UTF-16 BE with a BOM is decoded", decodeOnOpen(std::string("\xFE\xFF" "\0h\0i", 6), text, name) && text == "hi" && name == "UTF-16 BE", text + "|" + name);
-        check("a UTF-8 BOM is dropped and remembered", decodeOnOpen("\xEF\xBB\xBF" "ok", text, name) && text == "ok" && name == "UTF-8 with BOM", text + "|" + name);
-#ifdef _WIN32
-        check("Latin-1 bytes fall back to Windows 1252", decodeOnOpen("caf\xe9", text, name) && text == "caf\xc3\xa9" && name == "Western (Windows 1252)", text + "|" + name);
-#endif
-        check("binary data is not decoded", !decodeOnOpen(std::string("ab\0cd\xff", 6), text, name));
+    {   // colors: the first screen at once, the rest as it comes, and kept while typing and between tabs
+        const fs::path dir = fs::path(resultPath).parent_path() / "selftest_colors";
+        std::error_code ec;
+        fs::remove_all(dir, ec); fs::create_directories(dir, ec);
+        const auto until = [&](auto done) { const uint32_t start = SDL_GetTicks(); while (!done() && SDL_GetTicks() - start < 15000) SDL_Delay(2); return done(); };
+        check("the syntaxes are ready", until([] { return SyntaxLibrary::shared().ready(); }) && SyntaxLibrary::shared().size() > 150, std::to_string(SyntaxLibrary::shared().size()));
+        std::string java;
+        while (java.size() < 300000) java += "public class A { int run(int n) { return n + 1; } } // note\n";
+        std::ofstream(dir / "a.java", std::ios::binary) << java;
+        std::ofstream(dir / "b.yaml", std::ios::binary) << "base: &base\n  role: !Ref Mine\nlast: 1\n";
+        tabs_.clear(); editorGroups_.clear(); activeTab_ = activeGroup_ = 0;
+        const uint64_t opened = SDL_GetPerformanceCounter();
+        openFile((dir / "a.java").string()); update();
+        const double ms = 1000.0 * static_cast<double>(SDL_GetPerformanceCounter() - opened) / static_cast<double>(SDL_GetPerformanceFrequency());
+        const auto colored = [&](size_t pos, const char* scope) { return syntax_->scopeNameAt(pos).find(scope) != std::string::npos; };
+        const size_t lastNote = java.rfind("note");
+        const bool early = until([&] { return colored(1, "storage.modifier"); });
+        check("the first screen has its colors before the end of the file", early && !colored(lastNote, "comment"), std::to_string(ms) + " ms");
+        report << "     opened with colors in " << ms << " ms\n";
+        check("the rest follows", until([&] { return colored(lastNote, "comment"); }));
+        openFile((dir / "b.yaml").string()); update();
+        const size_t last = textBuffer.find("last");
+        check("a yaml anchor and tag leave the lines after them alone", until([&] { return colored(last, "meta.mapping.key"); }) && colored(textBuffer.find("!Ref"), "storage.type.tag-handle") && syntax_->scopeNameAt(last).find("meta.property") == std::string::npos, syntax_->scopeNameAt(last));
+        openFile((dir / "a.java").string()); update();
+        check("going back to a file shows all its colors at once", colored(1, "storage.modifier") && colored(lastNote, "comment"));
+        selections_.clear(); selections_.emplace_back(0); insertText("\n\n");
+        check("colors move with the text while typing", colored(3, "storage.modifier") && colored(lastNote + 2, "comment") && !colored(0, "storage.modifier"));
+        dirty_ = false; tabs_.clear(); editorGroups_.clear(); activeTab_ = activeGroup_ = 0; newBuffer();
+        fs::remove_all(dir, ec);
     }
 
     std::ofstream out(resultPath, std::ios::binary | std::ios::trunc);

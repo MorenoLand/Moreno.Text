@@ -13,10 +13,11 @@ extern GLuint gl_vbo();
 int Gutter::digitCount(size_t n) { int d = 1; while (n >= 10) { n /= 10; ++d; } return d; }
 
 void Gutter::draw(FontAtlas& font, size_t totalLines, size_t currentLine,
-                  size_t firstVisibleLine, float originX, float originY, float lineStep, float windowH, float titlebarH) {
+                  const std::vector<std::pair<size_t, float>>& lines, float originX, float windowH, float titlebarH) {
+    if (hidden_) return;
     int digits = digitCount(totalLines);
     float charW = font.measureText("8");
-    width_ = digits * charW + padding_ * 2 + 12.f;
+    width_ = numbers_ ? digits * charW + padding_ * 2 + 12.f : 26.f;
     float borderX = originX + width_;
     // gutter background + 1px right border (solid color)
     std::vector<float> verts;
@@ -44,10 +45,8 @@ void Gutter::draw(FontAtlas& font, size_t totalLines, size_t currentLine,
         GLRenderer::setDrawMode(0);
     }
     // line numbers (font atlas mode — drawText handles mode internally)
-    float y = originY;
-    for (size_t line = firstVisibleLine; line < totalLines; ++line) {
-        if (y - font.ascent() > windowH) break;
-        if (y + font.descent() >= titlebarH) {
+    if (numbers_) for (const auto& [line, y] : lines) {
+        if (y + font.lineHeight() >= titlebarH && y <= windowH) {
             size_t shown = line + 1;
             if (relative_ && line != currentLine) shown = line > currentLine ? line - currentLine : currentLine - line;
             std::string num = std::to_string(shown);
@@ -57,6 +56,5 @@ void Gutter::draw(FontAtlas& font, size_t totalLines, size_t currentLine,
             ThemeColor nc = isCurrent ? cur : gfg;
             font.drawText(num, nx, y, nc.r, nc.g, nc.b, 1.f);
         }
-        y += lineStep;
     }
 }
