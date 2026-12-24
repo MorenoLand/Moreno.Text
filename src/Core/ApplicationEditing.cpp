@@ -7,6 +7,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
+#include <numeric>
 #include <sstream>
 
 #ifdef _WIN32
@@ -229,12 +230,11 @@ void Application::newWindow() {
 }
 
 void Application::closeAllFiles() {
-    for (int guard = 0; guard < 10000 && !closeConfirmOpen_ && !tabs_.empty(); ++guard) {
-        saveCurrentTab();
-        bool lone = tabs_.size() == 1 && tabs_[0].filePath.empty() && !tabs_[0].dirty && tabs_[0].fileName == "untitled";
-        if (lone) break;
-        closeTab(tabs_.size() - 1);
-    }
+    saveCurrentTab();
+    if (tabs_.size() == 1 && tabs_[0].filePath.empty() && !tabs_[0].dirty && tabs_[0].fileName == "untitled") return;
+    std::vector<size_t> all(tabs_.size());
+    std::iota(all.begin(), all.end(), size_t{0});
+    closeTabs(std::move(all));
 }
 
 void Application::closeFolder() {

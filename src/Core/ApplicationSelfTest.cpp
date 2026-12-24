@@ -139,7 +139,12 @@ int Application::runSelfTest(const std::string& resultPath) {
             saveCurrentTab();
         };
         auto disk = [&](const char* name) { std::ifstream in(dir / "files" / name, std::ios::binary); std::string text; std::getline(in, text); return text; };
-        auto answer = [&](float fromLeft) { int ww = 0, wh = 0; SDL_GetWindowSize(window_, &ww, &wh); click((static_cast<float>(ww) - 332.f) / 2.f + fromLeft, (static_cast<float>(wh) - 118.f) / 2.f + 89.f); };
+        auto answer = [&](CloseAnswer wanted) {   // clicks that button; false when it isn't there
+            int ww = 0, wh = 0; SDL_GetWindowSize(window_, &ww, &wh);
+            const CloseConfirmLayout l = closeConfirmLayout(static_cast<float>(ww), static_cast<float>(wh));
+            for (auto& b : l.buttons) if (b.answer == wanted) { click(b.x + b.w * 0.5f, l.by + l.bh * 0.5f); return true; }
+            return false;
+        };
         settings.set("hot_exit", true);
         start({"a.txt", "b.txt"}); quit();
         check("hot exit quits without asking", !running_ && !closeConfirmOpen_);
@@ -153,9 +158,9 @@ int Application::runSelfTest(const std::string& resultPath) {
         settings.set("hot_exit", false);
         start({"a.txt", "b.txt"}); quit();
         check("without hot exit every file is asked about", running_ && closeConfirmOpen_ && closeConfirmIndex_ == 0);
-        answer(48.f);
+        answer(CloseAnswer::Save);
         check("Save writes the file and asks about the next", disk("a.txt") == "unsaved" && running_ && closeConfirmOpen_ && closeConfirmIndex_ == 1, disk("a.txt") + ", " + std::to_string(closeConfirmIndex_));
-        answer(166.f);
+        answer(CloseAnswer::Discard);
         check("Don't Save leaves the file and quits", disk("b.txt") == "on disk" && !running_ && tabs_.size() == 2, disk("b.txt"));
         noSession_ = false; saveSession(true); noSession_ = true;
         check("nothing comes back when files are not remembered", !loadSession());
@@ -167,8 +172,35 @@ int Application::runSelfTest(const std::string& resultPath) {
         sidebarVisible_ = true;
         check("a hidden side bar stays hidden", loadSession() && !sidebarRoot_.empty() && !sidebarVisible_);
         closeFolder();
+        start({"a.txt", "b.txt", "c.txt"}); quit(); answer(CloseAnswer::DiscardAll);
+        check("Don't Save All ends the quit", !running_ && !closeConfirmOpen_ && disk("a.txt") + disk("b.txt") + disk("c.txt") == "on diskon diskon disk");
         settings.set("hot_exit", true);
-        paths_.localDir = savedLocal;
+        // closing several tabs, from the tab menu
+        auto menu = [&](size_t tab, int item) { tabContextOpen_ = true; tabContextIndex_ = tab; tabContextX_ = tabContextY_ = 60.f; click(80.f, 60.f + 2.f + 24.f * static_cast<float>(item) + 12.f); };
+        auto names = [&] { std::string all; for (auto& tab : tabs_) all += tab.fileName + " "; return all; };
+        start({"a.txt", "b.txt", "c.txt", "d.txt"}); menu(3, 1);
+        check("Close Others asks about the first modified file", closeConfirmOpen_ && closeConfirmIndex_ == 0 && tabs_.size() == 4);
+        answer(CloseAnswer::Save);
+        check("then about the next", closeConfirmOpen_ && closeConfirmIndex_ == 1 && disk("a.txt") == "unsaved");
+        answer(CloseAnswer::Discard);
+        check("the last one has no Don't Save All", closeConfirmOpen_ && closeConfirmIndex_ == 2 && !answer(CloseAnswer::DiscardAll));
+        answer(CloseAnswer::Save);
+        check("then they close and the kept file is untouched", names() == "d.txt " && !closeConfirmOpen_ && textBuffer == "unsaved" && dirty_ && disk("b.txt") == "on disk" && disk("c.txt") == "unsaved", names());
+        start({"a.txt", "b.txt", "c.txt", "d.txt"}); switchToTab(2); menu(0, 1); answer(CloseAnswer::Discard); answer(CloseAnswer::Cancel);
+        check("Cancel keeps every tab and its text", names() == "a.txt b.txt c.txt d.txt " && activeTab_ == 2 && tabs_[1].dirty && tabs_[1].text == "unsaved" && !closeConfirmOpen_, names());
+        menu(0, 1); answer(CloseAnswer::DiscardAll);
+        check("Don't Save All closes the rest at once", names() == "a.txt " && textBuffer == "unsaved" && dirty_ && disk("d.txt") == "on disk", names());
+        start({"a.txt", "b.txt", "c.txt"}); tabs_[0].dirty = false; tabs_[2].dirty = false; dirty_ = true; menu(1, 4);
+        check("Close Unmodified keeps the file being edited", names() == "b.txt c.txt " && textBuffer == "unsaved", names());
+        start({"a.txt", "b.txt", "c.txt"}); menu(0, 2);
+        check("closing to the right asks about both", closeConfirmIndex_ == 1 && unsavedToAsk().size() == 2);
+        answer(CloseAnswer::DiscardAll);
+        check("and leaves the first", names() == "a.txt ", names());
+        start({"a.txt", "b.txt"}); closeAllFiles(); answer(CloseAnswer::Discard);
+        check("Close All Files asks about each", closeConfirmOpen_ && closeConfirmIndex_ == 1);
+        answer(CloseAnswer::Discard);
+        check("and ends with an empty tab", tabs_.size() == 1 && tabs_[0].filePath.empty() && textBuffer.empty(), names());
+        dirty_ = false; paths_.localDir = savedLocal;
         fs::remove_all(dir, ec);
     }
 

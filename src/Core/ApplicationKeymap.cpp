@@ -213,7 +213,7 @@ void Application::registerCommandHandlers() {
     plain("prompt_open", [this] { openFileDialog(); });
     plain("prompt_add_folder", [this] { addFolderDialog(); });
     plain("clear_recent_files", [this] { clearRecentFiles(); });
-    plain("close_unmodified", [this] { saveCurrentTab(); for (size_t i = tabs_.size(); i-- > 0;) if (!tabs_[i].dirty) closeTab(i); });
+    plain("close_unmodified", [this] { saveCurrentTab(); std::vector<size_t> clean; for (size_t i = 0; i < tabs_.size(); ++i) if (!tabs_[i].dirty) clean.push_back(i); closeTabs(std::move(clean)); });
     plain("toggle_overwrite", [this] { overwrite_ = !overwrite_; });
     plain("next_field", [this] { advanceSnippet(true); });
     plain("prev_field", [this] { advanceSnippet(false); });

@@ -112,13 +112,12 @@ bool Application::deletePath(const std::string& path) {
     if (!ok) { pluginStatusText_ = "Couldn't delete that item"; pluginStatusUntil_ = SDL_GetTicks() + 3000; return false; }
     // Close tabs that showed the deleted file.
     saveCurrentTab();
-    for (size_t i = tabs_.size(); i-- > 0;) {
+    std::vector<size_t> gone;
+    for (size_t i = 0; i < tabs_.size(); ++i) {
         const std::string& tabPath = tabs_[i].filePath;
-        if (tabPath == path || (tabPath.size() > path.size() && tabPath.compare(0, path.size(), path) == 0 && (tabPath[path.size()] == '\\' || tabPath[path.size()] == '/'))) {
-            tabs_[i].dirty = false;
-            closeTab(i);
-        }
+        if (tabPath == path || (tabPath.size() > path.size() && tabPath.compare(0, path.size(), path) == 0 && (tabPath[path.size()] == '\\' || tabPath[path.size()] == '/'))) gone.push_back(i);
     }
+    closeTabs(std::move(gone));
     refreshSidebarTree();
     return true;
 }

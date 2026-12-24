@@ -71,6 +71,10 @@ int Application::runSnapshots(const std::string& folder) {
     indexJob_.reset(); startIndexing();
     while (indexJob_) { pollIndexing(); SDL_Delay(5); }
     updateGotoResults(); shoot("index_status"); goto_.active = false;
+    saveCurrentTab();
+    std::vector<size_t> open;
+    for (size_t i = 0; i < tabs_.size(); ++i) { open.push_back(i); tabs_[i].dirty = true; if (tabs_[i].text.empty()) tabs_[i].text = "text"; }
+    loadTab(activeTab_); closeTabs(open); shoot("close_several"); cancelClose();
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glDeleteFramebuffers(1, &fbo); glDeleteTextures(1, &color);
     return 0;

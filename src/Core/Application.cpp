@@ -232,13 +232,6 @@ struct ConsoleBuf : std::streambuf {
     std::streamsize xsputn(const char* s, std::streamsize n) override { buf.append(s, n); return n; }
 };
 
-struct CloseConfirmLayout {
-    float mw, mh, mx, my, by, bh;
-    float saveX, saveW;
-    float dontSaveX, dontSaveW;
-    float cancelX, cancelW;
-};
-
 static std::string fitText(FontAtlas& font, const std::string& text, float maxW) {
     if (maxW <= 0.f) return {};
     if (font.measureText(text) <= maxW) return text;
@@ -249,22 +242,21 @@ static std::string fitText(FontAtlas& font, const std::string& text, float maxW)
     return out.empty() ? suffix : out + suffix;
 }
 
-static CloseConfirmLayout makeCloseConfirmLayout(FontAtlas& font, float windowW, float windowH, const std::string& fileName) {
-    const std::string prompt = "Save changes to " + fileName + " before closing?";
-    float promptW = font.measureText(prompt);
-    float saveW = std::max(96.f, font.measureText("Save") + 36.f);
-    float dontSaveW = std::max(112.f, font.measureText("Don't Save") + 36.f);
-    float cancelW = std::max(96.f, font.measureText("Cancel") + 36.f);
-    float gap = 14.f;
-    float buttonsW = saveW + dontSaveW + cancelW + gap * 2.f;
-    float mw = std::max({420.f, promptW + 44.f, buttonsW + 44.f});
-    mw = std::min(mw, std::max(260.f, windowW - 32.f));
-    float mh = 118.f;
-    float mx = (windowW - mw) / 2.f;
-    float my = (windowH - mh) / 2.f;
-    float by = my + 76.f;
-    float buttonsX = mx + (mw - buttonsW) / 2.f;
-    return {mw, mh, mx, my, by, 26.f, buttonsX, saveW, buttonsX + saveW + gap, dontSaveW, buttonsX + saveW + gap + dontSaveW + gap, cancelW};
+Application::CloseConfirmLayout Application::closeConfirmLayout(float windowW, float windowH) {
+    FontAtlas& font = uiFontAtlas();
+    const float gap = 14.f;
+    CloseConfirmLayout l{};
+    l.prompt = "Save changes to " + (closeConfirmIndex_ < tabs_.size() ? tabs_[closeConfirmIndex_].fileName : openFile_) + " before closing?";
+    l.buttons = {{CloseAnswer::Save, "Save"}, {CloseAnswer::Discard, "Don't Save"}, {CloseAnswer::Cancel, "Cancel"}};
+    if (unsavedToAsk().size() > 1) l.buttons.insert(l.buttons.begin() + 2, CloseConfirmLayout::Button{CloseAnswer::DiscardAll, "Don't Save All"});
+    float buttonsW = -gap;
+    for (auto& b : l.buttons) { b.w = std::max(96.f, font.measureText(b.label) + 36.f); buttonsW += b.w + gap; }
+    l.mw = std::min(std::max({420.f, font.measureText(l.prompt) + 44.f, buttonsW + 44.f}), std::max(260.f, windowW - 32.f));
+    l.mh = 118.f; l.bh = 26.f;
+    l.mx = (windowW - l.mw) / 2.f; l.my = (windowH - l.mh) / 2.f; l.by = l.my + 76.f;
+    float x = l.mx + (l.mw - buttonsW) / 2.f;
+    for (auto& b : l.buttons) { b.x = x; x += b.w + gap; }
+    return l;
 }
 
 SDL_HitTestResult hitTestCallback(SDL_Window*, const SDL_Point* area, void* userdata) {
@@ -2745,30 +2737,77 @@ bool Application::importDetachedTabFromFile(const std::string& path) {
     }
 }
 
-void Application::closeTab(size_t index) {
+void Application::closeTab(size_t index) { closeTabs({index}); }
+
+// Closes tabs, given in ascending order. Nothing closes until every one with unsaved text is answered, so Cancel keeps them all.
+void Application::closeTabs(std::vector<size_t> indexes) {
     saveCurrentTab();
-    if (index >= tabs_.size()) return;
-    if (tabs_[index].pluginOwned || tabs_[index].filePath.rfind("plugin://view/", 0) == 0) { closeTabNow(index); return; }
-    if (tabs_[index].dirty) { closeConfirmOpen_ = true; closeConfirmIndex_ = index; return; }
-    closeTabNow(index);
+    indexes.erase(std::remove_if(indexes.begin(), indexes.end(), [&](size_t i) { return i >= tabs_.size(); }), indexes.end());
+    if (indexes.empty()) return;
+    closing_ = std::move(indexes);
+    closeReturn_ = activeTab_;
+    quitDiscard_.clear(); quitting_ = false;
+    closeNext();
+}
+
+// The tabs still to be asked about: all of them when quitting, except those whose text is kept for the next start.
+std::vector<size_t> Application::unsavedToAsk() const {
+    std::vector<size_t> left;
+    const bool hotExit = quitting_ && SettingsManager::instance().get<bool>("hot_exit", true);
+    auto add = [&](size_t i) {
+        const TabBuffer& tab = tabs_[i];
+        if (!tab.dirty || tab.pluginOwned || tab.filePath.rfind("plugin://view/", 0) == 0 || (tab.filePath.empty() && tab.text.empty()) || quitDiscard_.count(i)) return;
+        if (!(hotExit && !tab.largeFileGuarded && tab.text.size() <= kHotLimit)) left.push_back(i);
+    };
+    if (quitting_) { for (size_t i = 0; i < tabs_.size(); ++i) add(i); }
+    else for (size_t i : closing_) if (i < tabs_.size()) add(i);
+    return left;
+}
+
+bool Application::askNext() {
+    saveCurrentTab();
+    const std::vector<size_t> left = unsavedToAsk();
+    closeConfirmOpen_ = !left.empty();
+    if (left.empty()) return false;
+    if (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) SDL_RestoreWindow(window_);
+    closeAllPopups();
+    switchToTab(left.front());
+    closeConfirmIndex_ = left.front();
+    return true;
+}
+
+void Application::closeNext() {
+    if (askNext()) return;
+    const std::vector<size_t> doomed = std::move(closing_);
+    closing_.clear(); quitDiscard_.clear();
+    if (std::find(doomed.begin(), doomed.end(), closeReturn_) == doomed.end()) switchToTab(closeReturn_);
+    for (size_t k = doomed.size(); k-- > 0;) closeTabNow(doomed[k]);
+}
+
+void Application::cancelClose() {
+    const bool back = !closing_.empty();
+    closing_.clear(); quitDiscard_.clear();
+    closeConfirmOpen_ = quitting_ = false;
+    if (back) switchToTab(closeReturn_);
+}
+
+void Application::answerClose(CloseAnswer answer) {
+    if (answer == CloseAnswer::Cancel) { cancelClose(); return; }
+    if (answer == CloseAnswer::Save) {
+        switchToTab(closeConfirmIndex_);
+        saveFile();
+        if (dirty_) { closing_.clear(); cancelClose(); return; }   // not saved: stay on that file
+    } else if (answer == CloseAnswer::DiscardAll) for (size_t i : unsavedToAsk()) quitDiscard_.insert(i);
+    else quitDiscard_.insert(closeConfirmIndex_);
+    if (quitting_) quit(); else closeNext();
 }
 
 // Asks about every tab whose unsaved text would not be there on the next start, then ends the main loop.
 void Application::quit() {
-    saveCurrentTab();
-    const bool hotExit = SettingsManager::instance().get<bool>("hot_exit", true);
-    for (size_t i = 0; !warmIdle_ && i < tabs_.size(); ++i) {
-        const TabBuffer& tab = tabs_[i];
-        if (!tab.dirty || tab.pluginOwned || tab.filePath.rfind("plugin://view/", 0) == 0 || (tab.filePath.empty() && tab.text.empty()) || quitDiscard_.count(i)) continue;
-        if (hotExit && !tab.largeFileGuarded && tab.text.size() <= kHotLimit) continue;
-        if (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) SDL_RestoreWindow(window_);
-        closeAllPopups();
-        if (i != activeTab_) switchToTab(i);
-        quitting_ = closeConfirmOpen_ = true;
-        closeConfirmIndex_ = i;
-        return;
-    }
-    running_ = false;
+    if (!quitting_) { closing_.clear(); quitDiscard_.clear(); closeConfirmOpen_ = false; }
+    quitting_ = true;
+    if (!warmIdle_ && askNext()) return;
+    quitting_ = running_ = false;
 }
 
 void Application::reopenClosedTab() {
@@ -3203,18 +3242,25 @@ bool Application::handleTabBarEvent(const SDL_Event& e, float windowW, float tit
             float popH = 4.f + itemCount * itemH;
             if (mx >= tabContextX_ && mx <= tabContextX_ + popW && my >= tabContextY_ && my <= tabContextY_ + popH) {
                 int idx = (int)((my - tabContextY_ - 2.f) / itemH);
-                if (idx == 0 && selectedTabs_.size() > 1 && selectedTabs_.count(tabContextIndex_)) {
-                    std::vector<size_t> doomed(selectedTabs_.begin(), selectedTabs_.end());
+                const size_t at = tabContextIndex_;
+                auto closeWhere = [&](auto wanted) {
+                    saveCurrentTab();
+                    std::vector<size_t> doomed;
+                    for (size_t i = 0; i < tabs_.size(); ++i) if (wanted(i)) doomed.push_back(i);
+                    closeTabs(std::move(doomed));
+                };
+                if (idx == 0 && selectedTabs_.size() > 1 && selectedTabs_.count(at)) {
+                    const std::set<size_t> chosen = std::move(selectedTabs_);
                     selectedTabs_.clear();
-                    for (size_t k = doomed.size(); k-- > 0;) if (doomed[k] < tabs_.size()) closeTab(doomed[k]);
+                    closeWhere([&](size_t i) { return chosen.count(i) > 0; });
                 }
-                else if (idx == 0) closeTab(tabContextIndex_);
-                else if (idx == 1) { for (size_t i = tabs_.size(); i-- > 0;) if (i != tabContextIndex_) { if (tabs_[i].dirty) closeTab(i); else closeTabNow(i); if (closeConfirmOpen_) break; } }
-                else if (idx == 2 && tabContextIndex_ < tabs_.size() - 1) { for (size_t i = tabs_.size(); i-- > tabContextIndex_ + 1;) { if (tabs_[i].dirty) closeTab(i); else closeTabNow(i); if (closeConfirmOpen_) break; } }
-                else if (idx == 3 && tabContextIndex_ > 0) { for (size_t i = tabContextIndex_; i-- > 0;) { if (tabs_[i].dirty) closeTab(i); else closeTabNow(i); if (closeConfirmOpen_) break; } }
-                else if (idx == 4) { for (size_t i = tabs_.size(); i-- > 0;) if (!tabs_[i].dirty) closeTabNow(i); }
-                else if (idx == 5) { for (size_t i = tabs_.size(); i-- > tabContextIndex_ + 1;) if (!tabs_[i].dirty) closeTabNow(i); }
-                else if (idx == 6) { for (size_t i = tabs_.size(); i-- > 0;) if (!tabs_[i].filePath.empty() && !fs::exists(tabs_[i].filePath)) closeTabNow(i); }
+                else if (idx == 0) closeTab(at);
+                else if (idx == 1) closeWhere([&](size_t i) { return i != at; });
+                else if (idx == 2) closeWhere([&](size_t i) { return i > at; });
+                else if (idx == 3) closeWhere([&](size_t i) { return i < at; });
+                else if (idx == 4) closeWhere([&](size_t i) { return !tabs_[i].dirty; });
+                else if (idx == 5) closeWhere([&](size_t i) { return i > at && !tabs_[i].dirty; });
+                else if (idx == 6) closeWhere([&](size_t i) { return !tabs_[i].filePath.empty() && !fs::exists(tabs_[i].filePath); });
                 else if (idx == 8) cloneTab(tabContextIndex_);
                 else if (idx == 10) newBuffer();
                 else if (idx == 11) openFileDialog();
@@ -4424,25 +4470,14 @@ void Application::handleEvents() {
         if (handleDialogEvent(e)) continue;
         if (closeConfirmOpen_) {
             int ww, wh; SDL_GetWindowSize(window_, &ww, &wh);
-            std::string name = closeConfirmIndex_ < tabs_.size() ? tabs_[closeConfirmIndex_].fileName : openFile_;
-            CloseConfirmLayout dlg = makeCloseConfirmLayout(uiFontAtlas(), (float)ww, (float)wh, name);
-            if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE) { closeConfirmOpen_ = quitting_ = false; quitDiscard_.clear(); continue; }
+            if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE) { cancelClose(); continue; }
+            if (e.type == SDL_MOUSEMOTION) { mouseX_ = e.motion.x; mouseY_ = e.motion.y; }
             if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == 1) {
+                const CloseConfirmLayout dlg = closeConfirmLayout((float)ww, (float)wh);
                 float mx = (float)e.button.x, my = (float)e.button.y;
-                auto inButton = [&](float x, float w) { return mx >= x && mx <= x + w && my >= dlg.by && my <= dlg.by + dlg.bh; };
-                if (inButton(dlg.saveX, dlg.saveW)) {
-                    size_t idx = closeConfirmIndex_;
-                    closeConfirmOpen_ = false;
-                    switchToTab(idx);
-                    saveFile();
-                    if (quitting_) { saveCurrentTab(); if (dirty_) { quitting_ = false; quitDiscard_.clear(); } else quit(); }
-                    else if (!dirty_) closeTabNow(activeTab_);
-                } else if (inButton(dlg.dontSaveX, dlg.dontSaveW)) {
-                    size_t idx = closeConfirmIndex_;
-                    closeConfirmOpen_ = false;
-                    if (quitting_) { quitDiscard_.insert(idx); quit(); }
-                    else closeTabNow(idx);
-                } else if (inButton(dlg.cancelX, dlg.cancelW) || (mx < dlg.mx || mx > dlg.mx + dlg.mw || my < dlg.my || my > dlg.my + dlg.mh)) { closeConfirmOpen_ = quitting_ = false; quitDiscard_.clear(); }
+                if (mx < dlg.mx || mx > dlg.mx + dlg.mw || my < dlg.my || my > dlg.my + dlg.mh) { cancelClose(); continue; }
+                for (auto& b : dlg.buttons) if (mx >= b.x && mx <= b.x + b.w && my >= dlg.by && my <= dlg.by + dlg.bh) { answerClose(b.answer); break; }
+                if (!running_) return;
                 continue;
             }
             continue;
@@ -7069,24 +7104,19 @@ void Application::render() {
     titlebar_->drawForeground(uiFontAtlas());
     drawDialogs(fww, fwh);
     if (closeConfirmOpen_) {
-        std::string name = closeConfirmIndex_ < tabs_.size() ? tabs_[closeConfirmIndex_].fileName : openFile_;
-        CloseConfirmLayout dlg = makeCloseConfirmLayout(uiFontAtlas(), fww, fwh, name);
+        const CloseConfirmLayout dlg = closeConfirmLayout(fww, fwh);
         const auto& ui = UiTheme::instance();
         FontAtlas& font = uiFontAtlas();
         Shapes::rect(solidVerts_, 0.f, titlebar_->height(), fww, fwh, ThemeColor{0.f, 0.f, 0.f, 1.f}, 0.35f);
         Shapes::panel(solidVerts_, dlg.mx, dlg.my, dlg.mx + dlg.mw, dlg.my + dlg.mh, 8.f, ui.surface(), ui.edge());
         auto over = [&](float x, float w) { return mouseX_ >= x && mouseX_ < x + w && mouseY_ >= dlg.by && mouseY_ < dlg.by + dlg.bh; };
         const ThemeColor primary = ui.m(0.22f, 0.40f, 0.66f), primaryHot = ui.m(0.27f, 0.47f, 0.75f);
-        Shapes::roundRect(solidVerts_, dlg.saveX, dlg.by, dlg.saveX + dlg.saveW, dlg.by + dlg.bh, 4.f, over(dlg.saveX, dlg.saveW) ? primaryHot : primary);
-        Shapes::roundRect(solidVerts_, dlg.dontSaveX, dlg.by, dlg.dontSaveX + dlg.dontSaveW, dlg.by + dlg.bh, 4.f, over(dlg.dontSaveX, dlg.dontSaveW) ? ui.buttonHot() : ui.button());
-        Shapes::roundRect(solidVerts_, dlg.cancelX, dlg.by, dlg.cancelX + dlg.cancelW, dlg.by + dlg.bh, 4.f, over(dlg.cancelX, dlg.cancelW) ? ui.buttonHot() : ui.button());
+        for (auto& b : dlg.buttons) Shapes::roundRect(solidVerts_, b.x, dlg.by, b.x + b.w, dlg.by + dlg.bh, 4.f, b.answer == CloseAnswer::Save ? (over(b.x, b.w) ? primaryHot : primary) : over(b.x, b.w) ? ui.buttonHot() : ui.button());
         flushSolid();
-        std::string prompt = fitText(font, "Save changes to " + name + " before closing?", dlg.mw - 44.f);
+        std::string prompt = fitText(font, dlg.prompt, dlg.mw - 44.f);
         font.drawText(prompt, dlg.mx + (dlg.mw - font.measureText(prompt)) * 0.5f, dlg.my + 30.f, 0.92f, 0.92f, 0.94f, 1.f);
         auto drawCenteredButtonText = [&](const std::string& label, float x, float w) { font.drawText(label, x + (w - font.measureText(label)) * 0.5f, dlg.by + (dlg.bh - font.lineHeight()) * 0.5f, 0.92f, 0.92f, 0.94f, 1.f); };
-        drawCenteredButtonText("Save", dlg.saveX, dlg.saveW);
-        drawCenteredButtonText("Don't Save", dlg.dontSaveX, dlg.dontSaveW);
-        drawCenteredButtonText("Cancel", dlg.cancelX, dlg.cancelW);
+        for (auto& b : dlg.buttons) drawCenteredButtonText(b.label, b.x, b.w);
     }
     if (debugFpsVisible_) {
         float ms = fpsSmoothedMs_ > 0.f ? fpsSmoothedMs_ : 0.f;

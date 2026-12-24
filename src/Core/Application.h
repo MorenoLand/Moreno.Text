@@ -206,6 +206,7 @@ public:
     const std::vector<std::string>& recentFiles() const { return recentFiles_; }
     void switchToTab(size_t index);
     void closeTab(size_t index);
+    void closeTabs(std::vector<size_t> indexes);
     void closeCurrentTab() { closeTab(activeTab_); }
     void reopenClosedTab();
     // Tab selection: several tabs selected at once (Shift+click selects a range)
@@ -1104,7 +1105,22 @@ private:
     size_t closeConfirmIndex_ = 0;
     static constexpr size_t kHotLimit = 8u * 1024u * 1024u;   // unsaved text above this size is not kept between runs
     bool quitting_ = false;             // the close confirmation is being shown because of quit()
-    std::set<size_t> quitDiscard_;      // tabs answered with Don't Save while quitting
+    std::set<size_t> quitDiscard_;      // tabs answered with Don't Save while closing or quitting
+    std::vector<size_t> closing_;       // tabs to close once every answer is in
+    size_t closeReturn_ = 0;            // the tab to go back to after asking
+    enum class CloseAnswer { Save, Discard, DiscardAll, Cancel };
+    struct CloseConfirmLayout {
+        struct Button { CloseAnswer answer; const char* label; float x, w; };
+        float mw, mh, mx, my, by, bh;
+        std::string prompt;
+        std::vector<Button> buttons;
+    };
+    CloseConfirmLayout closeConfirmLayout(float windowW, float windowH);
+    std::vector<size_t> unsavedToAsk() const;
+    bool askNext();
+    void closeNext();
+    void cancelClose();
+    void answerClose(CloseAnswer answer);
     std::string menuStyle_ = "icon";
     // popup window
     SDL_Window* popupWin_ = nullptr;
