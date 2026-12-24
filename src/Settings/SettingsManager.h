@@ -47,7 +47,6 @@ public:
         setDefault("ensure_newline_at_eof_on_save", false);
         setDefault("match_brackets", true);
         setDefault("minimap_visible", true);
-        setDefault("sidebar_visible", false);
     }
     template<typename T>
     T get(const std::string& key, const T& def) const {

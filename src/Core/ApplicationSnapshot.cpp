@@ -62,6 +62,7 @@ int Application::runSnapshots(const std::string& folder) {
     toggleDistractionFree(); shoot("distraction_free");
     wrapColumn_ = 50; shoot("distraction_free_50"); wrapColumn_ = 0;
     toggleDistractionFree(); fullscreen_ = false;
+    lineNumbers_ = highlightLine_ = false; drawSpaces_ = "all"; shoot("no_line_numbers"); lineNumbers_ = highlightLine_ = true; drawSpaces_ = "selection";
     auto indexing = std::make_shared<IndexJob>();
     indexing->total = 1204; indexing->done = 312; indexing->startedAt -= std::chrono::seconds(1);
     indexJob_ = indexing; shoot("indexing");

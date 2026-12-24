@@ -17,7 +17,7 @@ void Gutter::draw(FontAtlas& font, size_t totalLines, size_t currentLine,
     if (hidden_) return;
     int digits = digitCount(totalLines);
     float charW = font.measureText("8");
-    width_ = digits * charW + padding_ * 2 + 12.f;
+    width_ = numbers_ ? digits * charW + padding_ * 2 + 12.f : 26.f;
     float borderX = originX + width_;
     // gutter background + 1px right border (solid color)
     std::vector<float> verts;
@@ -45,7 +45,7 @@ void Gutter::draw(FontAtlas& font, size_t totalLines, size_t currentLine,
         GLRenderer::setDrawMode(0);
     }
     // line numbers (font atlas mode — drawText handles mode internally)
-    for (const auto& [line, y] : lines) {
+    if (numbers_) for (const auto& [line, y] : lines) {
         if (y + font.lineHeight() >= titlebarH && y <= windowH) {
             size_t shown = line + 1;
             if (relative_ && line != currentLine) shown = line > currentLine ? line - currentLine : currentLine - line;

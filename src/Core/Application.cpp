@@ -996,6 +996,11 @@ bool Application::loadSession() {
     if (!f) return false;
     try {
         auto data = nlohmann::json::parse(f);
+        if (data.is_object() && data.contains("tabs") && data["tabs"].is_array() && !SettingsManager::instance().get<bool>("remember_open_files", true)) {   // only unsaved text comes back
+            nlohmann::json unsaved = nlohmann::json::array();
+            for (auto& item : data["tabs"]) if (item.is_object() && item.contains("hot")) unsaved.push_back(item);
+            data = {{"active_tab", 0}, {"tabs", unsaved}};
+        }
         workspaceFile_ = data.is_object() ? data.value("workspace", std::string()) : std::string();
         return applySession(data);
     } catch (...) {
@@ -1084,10 +1089,12 @@ bool Application::applySession(const nlohmann::json& data) {
         const bool any = !tabs_.empty();
         if (any) loadTab(std::min(restoreActive, tabs_.size() - 1));
         std::string root = data.value("sidebar_root", ""), project = data.value("project", "");
-        if (!project.empty() && fs::exists(project)) { openProjectFile(project); return any; }
+        const bool sideBar = data.value("side_bar", true);
+        if (!project.empty() && fs::exists(project)) { openProjectFile(project); if (!sideBar) sidebarVisible_ = false; return any; }
         if (!root.empty() && fs::exists(root)) loadFolder(root);
         if (data.contains("extra_folders") && data["extra_folders"].is_array())
             for (auto& extra : data["extra_folders"]) if (extra.is_string()) addFolderToProject(extra.get<std::string>());
+        if (!sideBar) sidebarVisible_ = false;
         return any;
     } catch (...) {
         return false;
@@ -1101,12 +1108,13 @@ void Application::saveSession(bool keepHot) {
         fs::create_directories(paths_.localDir);
         nlohmann::json data;
         data["active_tab"] = 0;
-        if (!sidebarRoot_.empty()) data["sidebar_root"] = sidebarRoot_;
+        if (!sidebarRoot_.empty()) { data["sidebar_root"] = sidebarRoot_; data["side_bar"] = distractionFree_ ? dfSavedSidebar_ : sidebarVisible_; }
         if (!extraFolders_.empty()) { data["extra_folders"] = nlohmann::json::array(); for (auto& extra : extraFolders_) data["extra_folders"].push_back(extra.path); }
         if (!projectFile_.empty()) data["project"] = projectFile_;
         if (!workspaceFile_.empty()) data["workspace"] = workspaceFile_;
         std::map<size_t, const std::string*> unsaved;
         data["tabs"] = nlohmann::json::array();
+        const bool hotExit = SettingsManager::instance().get<bool>("hot_exit", true);
         // hot exit: unsaved edits and untitled buffers are kept beside the session and restored on launch
         fs::path hotDir = fs::path(paths_.localDir) / "hot";
         std::error_code hotEc;
@@ -1115,9 +1123,8 @@ void Application::saveSession(bool keepHot) {
             auto& tab = tabs_[i];
             if (tab.pluginOwned || tab.filePath.rfind("plugin://view/", 0) == 0) continue;
             if (tab.preview && tab.filePath.empty()) continue;
-            constexpr size_t hotLimit = 8u * 1024u * 1024u;
             bool plain = !tab.binaryView && !tab.largeFileGuarded;
-            bool wantsHot = keepHot && plain && !tab.preview && (tab.dirty || tab.filePath.empty()) && tab.text.size() <= hotLimit;
+            bool wantsHot = keepHot && plain && !tab.preview && (tab.dirty || (tab.filePath.empty() && hotExit)) && !quitDiscard_.count(i) && tab.text.size() <= kHotLimit;
             if (tab.filePath.empty() && !(wantsHot && !tab.text.empty())) continue;
             nlohmann::json item;
             item["path"] = tab.filePath;
@@ -1363,6 +1370,9 @@ void Application::loadCaretSettings() {
     copyEmpty_ = settings.get<bool>("copy_with_empty_selection", true);
     moveToLimit_ = settings.get<bool>("move_to_limit_on_up_down", false);
     relNums_ = settings.get<bool>("relative_line_numbers", false);
+    lineNumbers_ = settings.get<bool>("line_numbers", true);
+    highlightLine_ = settings.get<bool>("highlight_line", true);
+    drawSpaces_ = settings.get<std::string>("draw_white_space", "selection");
     scrollContextLines_ = std::clamp(settings.get<int>("scroll_context_lines", 0), 0, 50);
 }
 
@@ -2724,6 +2734,24 @@ void Application::closeTab(size_t index) {
     if (tabs_[index].pluginOwned || tabs_[index].filePath.rfind("plugin://view/", 0) == 0) { closeTabNow(index); return; }
     if (tabs_[index].dirty) { closeConfirmOpen_ = true; closeConfirmIndex_ = index; return; }
     closeTabNow(index);
+}
+
+// Asks about every tab whose unsaved text would not be there on the next start, then ends the main loop.
+void Application::quit() {
+    saveCurrentTab();
+    const bool hotExit = SettingsManager::instance().get<bool>("hot_exit", true);
+    for (size_t i = 0; !warmIdle_ && i < tabs_.size(); ++i) {
+        const TabBuffer& tab = tabs_[i];
+        if (!tab.dirty || tab.pluginOwned || tab.filePath.rfind("plugin://view/", 0) == 0 || (tab.filePath.empty() && tab.text.empty()) || quitDiscard_.count(i)) continue;
+        if (hotExit && !tab.largeFileGuarded && tab.text.size() <= kHotLimit) continue;
+        if (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) SDL_RestoreWindow(window_);
+        closeAllPopups();
+        if (i != activeTab_) switchToTab(i);
+        quitting_ = closeConfirmOpen_ = true;
+        closeConfirmIndex_ = i;
+        return;
+    }
+    running_ = false;
 }
 
 void Application::reopenClosedTab() {
@@ -4255,7 +4283,7 @@ void Application::openSettingsSplit() {
                "\t\"tab_size\": 2,\n\t\"translate_tabs_to_spaces\": true,\n\t\"auto_indent\": true,\n\t\"word_wrap\": false,\n\t\"wrap_width\": 0,\n\t\"index_files\": true,\n"
                "\t\"line_numbers\": true,\n\t\"highlight_line\": true,\n\t\"match_brackets\": true,\n\t\"match_tags\": true,\n\t\"match_selection\": true,\n"
                "\t\"auto_match_enabled\": true,\n\t\"scroll_past_end\": true,\n\t\"draw_white_space\": \"selection\",\n"
-               "\t\"minimap_visible\": true,\n\t\"sidebar_visible\": false,\n"
+               "\t\"minimap_visible\": true,\n"
                "\t\"hot_exit\": true,\n\t\"remember_open_files\": true,\n\t\"save_on_focus_lost\": false,\n"
                "\t\"trim_trailing_white_space_on_save\": false,\n\t\"ensure_newline_at_eof_on_save\": false,\n"
                "\t\"default_encoding\": \"UTF-8\",\n\t\"fallback_encoding\": \"Western (Windows 1252)\",\n\t\"default_line_ending\": \"system\",\n"
@@ -4302,6 +4330,7 @@ void Application::importVimSettings(bool neovim) {
     tabSize_ = std::clamp(settings.get<int>("tab_size", tabSize_), 1, 16);
     useTabs_ = !settings.get<bool>("translate_tabs_to_spaces", !useTabs_);
     wordWrap_ = settings.get<bool>("word_wrap", wordWrap_);
+    loadCaretSettings();
     pluginStatusText_ = "Imported " + source.filename().string() + " into Preferences.sublime-settings";
     pluginStatusUntil_ = SDL_GetTicks() + 5000;
 }
@@ -4312,7 +4341,7 @@ void Application::handleEvents() {
     SDL_Event e;
     auto acceptRow = [] { SDL_Event enter{}; enter.type = SDL_KEYDOWN; enter.key.state = SDL_PRESSED; enter.key.keysym.sym = SDLK_RETURN; SDL_PushEvent(&enter); };   // a click on a row of an overlay does what Enter does
     while (SDL_PollEvent(&e)) {
-        if (e.type == SDL_QUIT) { running_ = false; return; }
+        if (e.type == SDL_QUIT) { quit(); if (!running_) return; continue; }
         if (handleMiddleColumnSelect(e)) continue;
         if (pluginPopup_.active && e.type == SDL_MOUSEBUTTONDOWN && e.button.button == 1 && handlePopupClick(static_cast<float>(e.button.x), static_cast<float>(e.button.y))) continue;
         if (pluginPopup_.active && (e.type == SDL_MOUSEBUTTONDOWN || (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE))) pluginPopup_.active = false;
@@ -4335,7 +4364,7 @@ void Application::handleEvents() {
             if (e.key.keysym.mod & KMOD_SHIFT) playMacro(); else toggleMacroRecording();
             continue;
         }
-        if (e.type == SDL_KEYDOWN && (e.key.keysym.mod & KMOD_ALT) && e.key.keysym.sym == SDLK_F4) { running_ = false; return; }
+        if (e.type == SDL_KEYDOWN && (e.key.keysym.mod & KMOD_ALT) && e.key.keysym.sym == SDLK_F4) { quit(); if (!running_) return; continue; }
         if (macroRecording_ && !macroPlaying_ && (e.type == SDL_KEYDOWN || e.type == SDL_TEXTINPUT)) macro_.push_back(e);
         if (popupWin_) {
             Uint32 popupId = SDL_GetWindowID(popupWin_);
@@ -4379,7 +4408,7 @@ void Application::handleEvents() {
             int ww, wh; SDL_GetWindowSize(window_, &ww, &wh);
             std::string name = closeConfirmIndex_ < tabs_.size() ? tabs_[closeConfirmIndex_].fileName : openFile_;
             CloseConfirmLayout dlg = makeCloseConfirmLayout(uiFontAtlas(), (float)ww, (float)wh, name);
-            if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE) { closeConfirmOpen_ = false; continue; }
+            if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE) { closeConfirmOpen_ = quitting_ = false; quitDiscard_.clear(); continue; }
             if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == 1) {
                 float mx = (float)e.button.x, my = (float)e.button.y;
                 auto inButton = [&](float x, float w) { return mx >= x && mx <= x + w && my >= dlg.by && my <= dlg.by + dlg.bh; };
@@ -4388,12 +4417,14 @@ void Application::handleEvents() {
                     closeConfirmOpen_ = false;
                     switchToTab(idx);
                     saveFile();
-                    if (!dirty_) closeTabNow(activeTab_);
+                    if (quitting_) { saveCurrentTab(); if (dirty_) { quitting_ = false; quitDiscard_.clear(); } else quit(); }
+                    else if (!dirty_) closeTabNow(activeTab_);
                 } else if (inButton(dlg.dontSaveX, dlg.dontSaveW)) {
                     size_t idx = closeConfirmIndex_;
                     closeConfirmOpen_ = false;
-                    closeTabNow(idx);
-                } else if (inButton(dlg.cancelX, dlg.cancelW) || (mx < dlg.mx || mx > dlg.mx + dlg.mw || my < dlg.my || my > dlg.my + dlg.mh)) closeConfirmOpen_ = false;
+                    if (quitting_) { quitDiscard_.insert(idx); quit(); }
+                    else closeTabNow(idx);
+                } else if (inButton(dlg.cancelX, dlg.cancelW) || (mx < dlg.mx || mx > dlg.mx + dlg.mw || my < dlg.my || my > dlg.my + dlg.mh)) { closeConfirmOpen_ = quitting_ = false; quitDiscard_.clear(); }
                 continue;
             }
             continue;
@@ -5640,7 +5671,7 @@ void Application::handleEvents() {
                 if (ctrl && sym == SDLK_u) { convertCaseUpper(); continue; }
                 if (ctrl && sym == SDLK_l) { convertCaseLower(); continue; }
             }
-            if (ctrl && sym == SDLK_q) running_ = false;
+            if (ctrl && sym == SDLK_q) quit();
             else if (sym == SDLK_ESCAPE) { snippetActive_ = false; autoScrollActive_ = false; if (consoleOpen_) { consoleOpen_ = false; } else { selections_.clear(); selections_.emplace_back(sel.cursor); find_.active = false; goto_.active = false; commandPalette_.active = false; if (pluginInputPanel_.active) finishPluginInputPanel(false); if (pluginQuickPanel_.active) finishPluginQuickPanel(-1); tabDropdownOpen_ = false; acActive_ = false; } }
             else if (ctrl && sym == SDLK_k) { pendingCtrlK_ = true; }
             else if (ctrl && !shift && !(mod & KMOD_ALT) && sym == SDLK_0) focusSidebar();
@@ -6384,7 +6415,7 @@ void Application::render() {
                 for (size_t part = 0; part <= breaks.size(); ++part, yPreview += lineStep) {
                     if (yPreview + lineStep < tbH || yPreview >= fwh - sbH) continue;
                     if (!parsed) { tokens = paneSyntax.highlightLine(text, pos); parsed = true; }
-                    if (part == 0) {
+                    if (part == 0 && lineNumbers_) {
                         std::string lineNo = std::to_string(line + 1);
                         fontAtlas().drawText(lineNo, paneLeft + gutterW - fontAtlas().measureText(lineNo) - 8.f, yPreview, 0.45f, 0.45f, 0.50f, 1.f);
                     }
@@ -6414,10 +6445,11 @@ void Application::render() {
     addSolid(activePaneLeft, tbH, editorRight, editorBottom, editorBg.r, editorBg.g, editorBg.b, 1.f);
     flushSolid();
     gutter_->setRelative(relNums_);
+    gutter_->setNumbers(lineNumbers_);
     std::vector<std::pair<size_t, float>> numbers;
     for (const auto& [index, row] : shown) if (row.first && row.removed < 0) numbers.emplace_back(row.line, rowY(index));
     gutter_->draw(fontAtlas(), lineCount, currentLine, numbers, activePaneLeft, fwh - sbH, tbH);
-    if (gutter_->hidden()) for (const auto& [index, row] : shown) if (row.removed < 0 && row.line == currentLine) {   // the current line runs through the margin too
+    if (gutter_->hidden() && highlightLine_) for (const auto& [index, row] : shown) if (row.removed < 0 && row.line == currentLine) {   // the current line runs through the margin too
         const auto c = syntax_->lineHighlightColor();
         addSolid(activePaneLeft, std::max(tbH, rowY(index)), gutterRight, std::min(editorBottom, rowY(index) + lineStep), c.r, c.g, c.b, 1.f);
     }
@@ -6432,7 +6464,7 @@ void Application::render() {
     for (const auto& entry : shown) {
         const TextRow& row = entry.second;
         const float ry = rowY(entry.first);
-        if (row.removed < 0 && row.line == currentLine) addSolid(gutterRight, ry, editorRight, ry + lineStep, lineBg.r, lineBg.g, lineBg.b, 1.f);
+        if (highlightLine_ && row.removed < 0 && row.line == currentLine) addSolid(gutterRight, ry, editorRight, ry + lineStep, lineBg.r, lineBg.g, lineBg.b, 1.f);
         if (row.removed >= 0) addSolid(gutterRight, ry, editorRight, ry + lineStep, 0.90f, 0.30f, 0.30f, 0.17f);
         else if (!inlineDiffOpen_.empty() && std::any_of(diffHunks_.begin(), diffHunks_.end(), [&](const DiffHunk& h) { return row.line >= h.newStart && row.line < h.newEnd && inlineDiffShown(h); }))
             addSolid(gutterRight, ry, editorRight, ry + lineStep, 0.35f, 0.75f, 0.40f, 0.15f);
@@ -6533,25 +6565,24 @@ void Application::render() {
     }
     drawPluginPhantoms(drawTextX, textOriginY, lineStep, tbH, editorBottom, firstRenderLine, lastRenderLine, textX, editorRight);
 
-    for (auto& s : selections_) {   // whitespace in the selection
-        if (!s.hasSelection()) continue;
-        for (const auto& [index, row] : shown) {
-            const float wy = rowY(index);
-            if (row.removed >= 0 || wy + lineStep < tbH || wy > editorBottom) continue;
-            for (size_t pos = std::max(s.min(), row.start), end = std::min(s.max(), row.end); pos < end; ++pos) {
-                char c = textBuffer[pos];
-                if (c != ' ' && c != '\t') continue;
-                float wx = drawTextX + xInRow(row, pos);
-                if (c == ' ') {
-                    float cx = wx + spaceWidth / 2.f, cy = wy + lineStep / 2.f, r = 1.2f;
-                    addSolid(cx-r, cy-r, cx+r, cy+r, 0.45f, 0.45f, 0.5f, 0.6f);
-                } else {
-                    float cx = wx + 2.f, cy = wy + lineStep * 0.3f;
-                    addSolid(cx, cy, cx+5, cy+lineStep*0.2f, 0.45f, 0.45f, 0.5f, 0.6f);
-                    addSolid(cx, cy+lineStep*0.4f, cx+5, cy+lineStep*0.2f, 0.45f, 0.45f, 0.5f, 0.6f);
-                }
+    if (drawSpaces_ != "none" && !binaryView_) for (const auto& [index, row] : shown) {   // spaces and tabs, in the selection or everywhere
+        const float wy = rowY(index), mid = std::floor(wy + lineStep / 2.f);
+        if (row.removed >= 0 || wy + lineStep < tbH || wy > editorBottom) continue;
+        auto marks = [&](size_t from, size_t to) {
+            const size_t left = posInRow(row, scrollX_);   // nothing left of the window is walked
+            size_t pos = std::max({from, row.start, left > row.start ? left - 1 : row.start});
+            while (pos > row.start && pos < row.end && (static_cast<unsigned char>(textBuffer[pos]) & 0xC0) == 0x80) --pos;
+            for (float x = pos < std::min(to, row.end) ? drawTextX + xInRow(row, pos) : editorRight; pos < std::min(to, row.end) && x < editorRight;) {
+                size_t next = pos + 1;
+                while (next < row.end && (static_cast<unsigned char>(textBuffer[next]) & 0xC0) == 0x80) ++next;
+                const float width = fontAtlas().measureText(std::string_view(textBuffer.data() + pos, next - pos));
+                if (textBuffer[pos] == ' ') addSolid(x + width / 2.f - 1.f, mid - 1.f, x + width / 2.f + 1.f, mid + 1.f, 0.45f, 0.45f, 0.5f, 0.6f);
+                else if (textBuffer[pos] == '\t') addSolid(x + 2.f, mid, x + width - 2.f, mid + 1.f, 0.45f, 0.45f, 0.5f, 0.6f);
+                x += width; pos = next;
             }
-        }
+        };
+        if (drawSpaces_ == "all") marks(row.start, row.end);
+        else for (const auto& s : selections_) if (s.hasSelection() && s.min() < row.end && s.max() > row.start) marks(s.min(), s.max());
     }
 
     {

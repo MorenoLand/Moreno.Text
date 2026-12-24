@@ -2,6 +2,7 @@
 // writes PASS/FAIL lines, so command behavior can be checked without driving the UI.
 #include "Core/Application.h"
 #include "Core/SymbolIndex.h"
+#include "Settings/SettingsManager.h"
 #include "UI/Gutter.h"
 #include "UI/Titlebar.h"
 #include "Renderer/FontAtlas.h"
@@ -9,6 +10,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <nlohmann/json.hpp>
 #include <sstream>
 
 #ifdef None
@@ -106,6 +108,65 @@ int Application::runSelfTest(const std::string& resultPath) {
         check("clicking outside closes the list", !goto_.active);
         closeFolder(); pollIndexing();
         check("closing the folder drops the index", !symbolIndex_ && !indexJob_);
+        fs::remove_all(dir, ec);
+    }
+
+    {   // settings that show or hide things
+        auto& settings = SettingsManager::instance();
+        auto with = [&](const char* key, const auto& value) { settings.set(key, value); loadCaretSettings(); render(); };
+        fresh("one\ntwo");
+        with("line_numbers", true); const float wide = gutter_->width();
+        with("line_numbers", false); const float narrow = gutter_->width();
+        check("the gutter shrinks without line numbers", narrow > 0.f && narrow < wide, std::to_string(narrow) + " of " + std::to_string(wide));
+        with("line_numbers", true);
+        check("the gutter is back with line numbers", gutter_->width() == wide);
+        with("highlight_line", false); check("highlight_line is read", !highlightLine_); with("highlight_line", true);
+        with("draw_white_space", std::string("all")); check("draw_white_space is read", drawSpaces_ == "all"); with("draw_white_space", std::string("selection"));
+    }
+
+    {   // quitting and coming back, in a data folder of its own
+        auto& settings = SettingsManager::instance();
+        const fs::path dir = fs::path(resultPath).parent_path() / "selftest_quit";
+        const std::string savedLocal = paths_.localDir;
+        std::error_code ec;
+        fs::remove_all(dir, ec); fs::create_directories(dir / "files", ec);
+        paths_.localDir = (dir / "local").string();
+        auto start = [&](std::initializer_list<const char*> names) {   // one tab per file, each with unsaved text
+            tabs_.clear(); editorGroups_.clear(); activeTab_ = activeGroup_ = 0; running_ = true;
+            for (const char* name : names) { std::ofstream(dir / "files" / name, std::ios::binary) << "on disk"; openFile((dir / "files" / name).string()); textBuffer = "unsaved"; invalidateLineIndex(); dirty_ = true; }
+            saveCurrentTab();
+        };
+        auto disk = [&](const char* name) { std::ifstream in(dir / "files" / name, std::ios::binary); std::string text; std::getline(in, text); return text; };
+        auto answer = [&](float fromLeft) { int ww = 0, wh = 0; SDL_GetWindowSize(window_, &ww, &wh); click((static_cast<float>(ww) - 332.f) / 2.f + fromLeft, (static_cast<float>(wh) - 118.f) / 2.f + 89.f); };
+        settings.set("hot_exit", true);
+        start({"a.txt", "b.txt"}); quit();
+        check("hot exit quits without asking", !running_ && !closeConfirmOpen_);
+        noSession_ = false; saveSession(true); noSession_ = true;
+        settings.set("remember_open_files", false);
+        check("unsaved text comes back even when files are not remembered", loadSession() && tabs_.size() == 2 && tabs_[0].text == "unsaved" && tabs_[0].dirty, std::to_string(tabs_.size()) + " tabs");
+        start({"a.txt"}); textBuffer = std::string(kHotLimit + 1, 'x'); invalidateLineIndex(); quit();
+        check("text too large to keep is asked about", running_ && closeConfirmOpen_);
+        SDL_Event escape{}; escape.type = SDL_KEYDOWN; escape.key.keysym.sym = SDLK_ESCAPE; SDL_PushEvent(&escape); handleEvents();
+        check("escape stays", running_ && !closeConfirmOpen_ && !quitting_);
+        settings.set("hot_exit", false);
+        start({"a.txt", "b.txt"}); quit();
+        check("without hot exit every file is asked about", running_ && closeConfirmOpen_ && closeConfirmIndex_ == 0);
+        answer(48.f);
+        check("Save writes the file and asks about the next", disk("a.txt") == "unsaved" && running_ && closeConfirmOpen_ && closeConfirmIndex_ == 1, disk("a.txt") + ", " + std::to_string(closeConfirmIndex_));
+        answer(166.f);
+        check("Don't Save leaves the file and quits", disk("b.txt") == "on disk" && !running_ && tabs_.size() == 2, disk("b.txt"));
+        noSession_ = false; saveSession(true); noSession_ = true;
+        check("nothing comes back when files are not remembered", !loadSession());
+        settings.set("remember_open_files", true);
+        check("remembered files come back as they are on disk", loadSession() && tabs_.size() == 2 && tabs_[1].text == "on disk" && !tabs_[1].dirty);
+        quitDiscard_.clear(); quitting_ = false; running_ = true;
+        loadFolder((dir / "files").string()); sidebarVisible_ = false;
+        noSession_ = false; saveSession(true); noSession_ = true;
+        sidebarVisible_ = true;
+        check("a hidden side bar stays hidden", loadSession() && !sidebarRoot_.empty() && !sidebarVisible_);
+        closeFolder();
+        settings.set("hot_exit", true);
+        paths_.localDir = savedLocal;
         fs::remove_all(dir, ec);
     }
 

@@ -196,7 +196,7 @@ public:
     bool snapshotMode() const { return snapshotMode_; }
     bool isBorderlessMaximized() const { return borderlessMaximized_; }
     const AppPaths& paths() const { return paths_; }
-    void quit() { running_ = false; }
+    void quit();
     SyntaxHighlighter& syntax() { return *syntax_; }
     void newBuffer();
     void saveFile();
@@ -338,7 +338,7 @@ public:
     void previousTab();
     void selectTabByIndex(size_t index);
     void selectLastTab();
-    void closeWindow() { running_ = false; }
+    void closeWindow() { quit(); }
     void findUnder(bool forward);
     void findAllUnder();
     void quickSkipNext();
@@ -594,7 +594,8 @@ private:
     bool fadeFold_ = true, autoCompleteOn_ = true, acPending_ = false;
     int acDelayMs_ = 0;
     Uint32 acDueAt_ = 0;
-    bool selBorder_ = false, copyEmpty_ = true, overwrite_ = false, moveToLimit_ = false, relNums_ = false;
+    bool selBorder_ = false, copyEmpty_ = true, overwrite_ = false, moveToLimit_ = false, relNums_ = false, lineNumbers_ = true, highlightLine_ = true;
+    std::string drawSpaces_ = "selection";   // draw_white_space: none, selection or all
     bool anySelection() const;
     bool caretWide_ = false, caretBlock_ = false, hidePointerTyping_ = false, pointerHidden_ = false;
     int caretBlinkMs_ = 500, scrollContextLines_ = 0;
@@ -1100,6 +1101,9 @@ private:
     std::vector<PluginPaletteCommand> pluginCommands_;
     bool closeConfirmOpen_ = false;
     size_t closeConfirmIndex_ = 0;
+    static constexpr size_t kHotLimit = 8u * 1024u * 1024u;   // unsaved text above this size is not kept between runs
+    bool quitting_ = false;             // the close confirmation is being shown because of quit()
+    std::set<size_t> quitDiscard_;      // tabs answered with Don't Save while quitting
     std::string menuStyle_ = "icon";
     // popup window
     SDL_Window* popupWin_ = nullptr;
