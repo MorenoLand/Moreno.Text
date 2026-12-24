@@ -283,6 +283,16 @@ int Application::runSelfTest(const std::string& resultPath) {
         fs::remove_all(dir, ec);
     }
 
+    {   // the menu bar is optional; the logo button always has the menus
+        const auto opens = [&](float x) { render(); click(x, 15.f); const bool open = titlebar_->isMenuOpen(); titlebar_->closeMenuPopup(); return open; };
+        check("the menu bar is off by default", !menuChecked("Toggle Menu Bar") && !opens(60.f));
+        check("the logo button opens the menus", opens(16.f));
+        toggleMenuBar();
+        check("the menu bar can be shown", menuChecked("Toggle Menu Bar") && opens(60.f));
+        toggleMenuBar();
+        check("and hidden again", !menuChecked("Toggle Menu Bar") && !opens(60.f));
+    }
+
     {   // the built-in terminal, with a real shell
         const fs::path dir = fs::path(resultPath).parent_path() / "selftest_terminal";
         std::error_code ec;

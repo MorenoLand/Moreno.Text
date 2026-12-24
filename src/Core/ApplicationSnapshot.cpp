@@ -4,6 +4,7 @@
 #include "Core/SymbolIndex.h"
 #include "Renderer/GLRenderer.h"
 #include "Renderer/FontAtlas.h"
+#include "UI/Titlebar.h"
 #include <GL/glew.h>
 #include <SDL2/SDL.h>
 #include <filesystem>
@@ -57,6 +58,13 @@ int Application::runSnapshots(const std::string& folder) {
     };
     auto shoot = [&](const char* name) { update(); render(); render(); save(name); };
     shoot("editor");
+    {   // rows that are only partly scrolled in, with the marks beside the line numbers
+        for (int line = 3; line < 30; line += 3) bookmarks_.insert(line);
+        scrollY_ = fontAtlas().lineHeight() * 2.6f; mouseX_ = static_cast<int>(sidebarWidth_) + 12; mouseY_ = 200;
+        shoot("scrolled");
+        bookmarks_.clear(); scrollY_ = 0.f; mouseX_ = mouseY_ = 0;
+        titlebar_->setMenuVisible(true); shoot("menu_bar"); titlebar_->setMenuVisible(false);
+    }
     {   // the terminal: what a shell prints, and a sheet with all colors, styles and lines
         std::ofstream sheet(fs::path(folder) / "sheet.txt", std::ios::binary);
         for (const char* style : {"0", "1", "2", "3", "4", "7", "9"}) { sheet << "\x1b[" << style << "mstyle " << style << "\x1b[0m "; }

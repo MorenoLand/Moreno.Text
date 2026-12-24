@@ -123,7 +123,7 @@ void Application::drawOpenFiles(FontAtlas& font, std::vector<float>& v, const st
 
 // Without the menu bar the logo button still opens every menu.
 void Application::toggleMenuBar() {
-    const bool visible = !SettingsManager::instance().get<bool>("menu_visible", true);
+    const bool visible = !SettingsManager::instance().get<bool>("menu_visible", false);
     SettingsManager::instance().set("menu_visible", visible);
     SettingsManager::instance().save();
     titlebar_->setMenuVisible(visible);

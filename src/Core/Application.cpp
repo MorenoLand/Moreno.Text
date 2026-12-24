@@ -1358,7 +1358,7 @@ void Application::loadCaretSettings() {
     acDelayMs_ = std::max(0, settings.get<int>("auto_complete_delay", 0));
     loadViSetting();
     openFilesShown_ = settings.get<bool>("side_bar_open_files", false);
-    if (titlebar_) titlebar_->setMenuVisible(settings.get<bool>("menu_visible", true));
+    if (titlebar_) titlebar_->setMenuVisible(settings.get<bool>("menu_visible", false));
     fontAtlas().setLinePadding(static_cast<float>(settings.get<int>("line_padding_top", 0) + settings.get<int>("line_padding_bottom", 0)));
     copyEmpty_ = settings.get<bool>("copy_with_empty_selection", true);
     moveToLimit_ = settings.get<bool>("move_to_limit_on_up_down", false);
@@ -3456,7 +3456,7 @@ static const ExtraPaletteCommand extraPaletteCommands[] = {
     {"Evaluate Sum","",[](Application& a){ a.evaluateSelection(); }},
     {"Side Bar: Focus","Ctrl+0",[](Application& a){ a.focusSidebar(); }},
     {"Side Bar: Toggle Open Files","",[](Application& a){ a.toggleOpenFiles(); }},
-    {"View: Toggle Menu","",[](Application& a){ a.toggleMenuBar(); }},
+    {"View: Toggle Menu Bar","",[](Application& a){ a.toggleMenuBar(); }},
     {"File: Toggle Hex View","",[](Application& a){ a.toggleHexView(); }},
     {"Workspace: Open...","",[](Application& a){ a.workspaceDialog(false); }},
     {"Workspace: Save As...","",[](Application& a){ a.workspaceDialog(true); }},
@@ -6516,6 +6516,8 @@ void Application::render() {
     gutter_->setNumbers(lineNumbers_);
     std::vector<std::pair<size_t, float>> numbers;
     for (const auto& [index, row] : shown) if (row.first && row.removed < 0) numbers.emplace_back(row.line, rowY(index));
+    glEnable(GL_SCISSOR_TEST);   // a row that is only partly scrolled in stays below the tabs
+    GLRenderer::scissor((int)activePaneLeft, (int)sbH, (int)std::max(1.f, activePaneRight - activePaneLeft), wh - (int)(tbH + sbH));
     gutter_->draw(fontAtlas(), lineCount, currentLine, numbers, activePaneLeft, fwh - sbH, tbH);
     if (gutter_->hidden() && highlightLine_) for (const auto& [index, row] : shown) if (row.removed < 0 && row.line == currentLine) {   // the current line runs through the margin too
         const auto c = syntax_->lineHighlightColor();
@@ -6525,8 +6527,8 @@ void Application::render() {
     drawPluginGutterIcons(gutterRight, textOriginY, lineStep, tbH, editorBottom, firstRenderLine, lastRenderLine);
     flushSolid();
 
-    glEnable(GL_SCISSOR_TEST);
-    GLRenderer::scissor((int)gutterRight, (int)(sbH + hScrollbarH), (int)std::max(1.f, editorRight - gutterRight), wh - (int)(tbH + sbH + hScrollbarH));
+    auto clipRows = [&](float left) { GLRenderer::scissor((int)left, (int)(sbH + hScrollbarH), (int)std::max(1.f, editorRight - left), wh - (int)(tbH + sbH + hScrollbarH)); };
+    clipRows(gutterRight);
 
     const auto lineBg = syntax_->lineHighlightColor();
     for (const auto& entry : shown) {
@@ -6668,7 +6670,7 @@ void Application::render() {
                 Shapes::circle(fv, gutterEdge - 5.f, gy + lineStep / 2.f, 2.8f, ThemeColor{0.90f, 0.75f, 0.30f, 1.f});
             }
         }
-        if (!fv.empty()) { GLRenderer::setDrawMode(2); glBindVertexArray(gl_vao()); glBindBuffer(GL_ARRAY_BUFFER, gl_vbo()); glBufferData(GL_ARRAY_BUFFER, fv.size()*sizeof(float), fv.data(), GL_DYNAMIC_DRAW); glBindTexture(GL_TEXTURE_2D, 0); glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(fv.size()/8)); glBindVertexArray(0); GLRenderer::setDrawMode(0); }
+        if (!fv.empty()) { clipRows(activePaneLeft); GLRenderer::drawSolid(fv); clipRows(gutterRight); }   // these are left of the text
     }
 
     uint32_t cursorNowMs = SDL_GetTicks();

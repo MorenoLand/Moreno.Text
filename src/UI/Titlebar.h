@@ -90,12 +90,12 @@ private:
     int flyoutFirstRow(size_t count);
     static bool opensFlyout(const TitlebarMenuItem& item) { return !item.children.empty() || (item.label == "Open Recent"); }
     void closeMenu() { menuOpen_ = false; menuHovered_ = -1; submenuOpen_ = -1; submenuHovered_ = -1; barMode_ = false; barOpen_ = -1; }
-    // The always-visible menu bar: the top-level menus laid out along the title bar. A menu opened from it shows only
+    // The optional menu bar (menu_visible): the top-level menus laid out along the title bar. A menu opened from it shows only
     // its dropdown (barMode_), anchored under its label, instead of the logo button's vertical list.
     std::vector<float> barX_, barW_;
     float barRight_ = 36.f;
     int barHovered_ = -1, barOpen_ = -1;
-    bool barMode_ = false, menuVisible_ = true;
+    bool barMode_ = false, menuVisible_ = false;
     float barAnchorX_ = 0.f;
     int barIndexAt(int mx, int my) const;
     void openBarMenu(int index);
