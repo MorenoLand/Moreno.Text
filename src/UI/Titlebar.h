@@ -30,6 +30,7 @@ public:
     void draw(class FontAtlas& font, float r, float g, float b, float a);
     bool handleEvent(const SDL_Event& e, SDL_Window* window);
     float height() const { return height_; }
+    void setShown(bool shown, int windowWidth) { height_ = shown ? 30.f : 0.f; closeMenu(); layout(windowWidth); }
     bool isCustom() const { return custom_; }
     void setCustom(bool c) { custom_ = c; }
     void setTitle(const std::string& t) { title_ = t; }

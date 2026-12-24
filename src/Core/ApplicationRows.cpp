@@ -77,12 +77,28 @@ Application::EditorArea Application::editorArea() {
     return area;
 }
 
+// Distraction-free mode sets the text in a column in the middle of the window, `wrap_width` characters wide (80 when unset).
+float Application::centeredColumn() {
+    if (!distractionFree_ || editorGroups_.size() > 1 || binaryView_ || imageFor(openFilePath_, binaryView_)) return 0.f;
+    return static_cast<float>(wrapColumn_ > 0 ? wrapColumn_ : 80) * static_cast<float>(fontAtlas().getGlyph(' ').advance) + 0.5f;
+}
+
+void Application::placeTextColumn() {
+    const float column = centeredColumn();
+    if (column <= 0.f) { gutter_->setHidden(false, 0.f); return; }
+    int ww = 0, wh = 0;
+    SDL_GetWindowSize(window_, &ww, &wh);
+    const float room = static_cast<float>(ww) - (sidebarVisible_ ? sidebarWidth_ : 0.f) - (minimapVisible_ ? minimap_->width() : 0.f);
+    gutter_->setHidden(true, std::max(8.f, std::floor((room - column) * 0.5f) - 8.f));
+}
+
 float Application::wrapWidth() {
     if (!wordWrap_ || binaryView_ || largeFileGuarded_) return 0.f;
     const EditorArea area = editorArea();
     const float space = static_cast<float>(fontAtlas().getGlyph(' ').advance);
     float width = area.right - area.textX - 6.f;
     if (wrapColumn_ > 0) width = std::min(width, wrapColumn_ * space + 0.5f);
+    if (const float column = centeredColumn(); column > 0.f) width = std::min(width, column);
     return std::max(width, 10.f * space);
 }
 
@@ -124,6 +140,7 @@ void Application::trackLineMarks() {
 // Rebuilds the row list when the text, the wrap width, a fold or an inline diff changed. Without any of those a row is a line.
 void Application::syncRows() {
     trackLineMarks();
+    placeTextColumn();
     const bool plain = binaryView_ || largeFileGuarded_;
     const float width = wrapWidth(), step = fontAtlas().lineHeight();
     RowKey key{activeTab_, textVersion_, textBuffer.size(), width, static_cast<float>(fontAtlas().getGlyph(' ').advance), plain ? decltype(foldedRegions_){} : foldedRegions_,

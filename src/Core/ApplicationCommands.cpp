@@ -3,6 +3,7 @@
 #include "Renderer/FontAtlas.h"
 #include "Syntax/SyntaxHighlighter.h"
 #include "UI/StatusBar.h"
+#include "UI/Titlebar.h"
 #include <SDL2/SDL.h>
 #include <algorithm>
 #include <cctype>
@@ -366,19 +367,23 @@ void Application::toggleStatusBar() {
 }
 
 void Application::toggleDistractionFree() {
+    int ww = 0, wh = 0;
     if (!distractionFree_) {
         dfSavedSidebar_ = sidebarVisible_; dfSavedMinimap_ = minimapVisible_;
-        dfSavedTabs_ = tabsVisible_; dfSavedStatus_ = statusBarVisible_; dfSavedFullscreen_ = fullscreen_;
+        dfSavedTabs_ = tabsVisible_; dfSavedStatus_ = statusBarVisible_; dfSavedFullscreen_ = fullscreen_; dfSavedWrap_ = wordWrap_;
         sidebarVisible_ = false; minimapVisible_ = false;
         if (tabsVisible_) toggleTabs();
         if (statusBarVisible_) toggleStatusBar();
         if (!fullscreen_) toggleFullscreen();
-        distractionFree_ = true;
+        distractionFree_ = wordWrap_ = true;
+        SDL_GetWindowSize(window_, &ww, &wh); titlebar_->setShown(false, ww);
     } else {
         sidebarVisible_ = dfSavedSidebar_; minimapVisible_ = dfSavedMinimap_;
         if (tabsVisible_ != dfSavedTabs_) toggleTabs();
         if (statusBarVisible_ != dfSavedStatus_) toggleStatusBar();
         if (fullscreen_ != dfSavedFullscreen_) toggleFullscreen();
+        wordWrap_ = dfSavedWrap_;
+        SDL_GetWindowSize(window_, &ww, &wh); titlebar_->setShown(true, ww);
         distractionFree_ = false;
     }
 }

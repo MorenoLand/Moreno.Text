@@ -1,5 +1,4 @@
-// Build systems (.sublime-build files), build output, and the project-wide symbol index behind
-// Goto Symbol in Project, Goto Definition and Goto Reference.
+// Build systems (.sublime-build files), build output, and Goto Reference.
 #include "Core/Application.h"
 #include "Settings/SettingsManager.h"
 #include "Syntax/SyntaxHighlighter.h"
@@ -437,89 +436,6 @@ void Application::openBuildPicker() {
     openGotoWithPrefix("!");
 }
 
-// ---- Project symbols --------------------------------------------------------------------------
-
-struct ProjectSymbol {
-    std::string name, path, kind;
-    size_t line;
-};
-
-static std::vector<ProjectSymbol> scanProjectSymbols(const std::string& root, const ExcludeRules& rules) {
-    static const std::regex keywordDef(R"(^\s*(?:export\s+|public\s+|private\s+|protected\s+|static\s+|async\s+|pub\s+|abstract\s+|final\s+|default\s+)*(function|def|class|struct|enum|interface|trait|fn|func|impl|type|namespace|module|object|record|union|macro_rules!)\s+([A-Za-z_][\w$]*))");
-    static const std::regex cFunction(R"(^[A-Za-z_][\w:<>\*&\s,]*?[\s\*&]([A-Za-z_~][\w:]*)\s*\([^;{}]*\)\s*(?:const\s*)?(?:noexcept\s*)?\{?\s*$)");
-    static const char* sourceExts[] = {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hh", ".cs", ".java", ".js", ".jsx", ".ts", ".tsx", ".py", ".rb", ".go", ".rs", ".php", ".lua", ".swift", ".kt", ".scala", ".gd", ".pas", ".sh"};
-    static const char* skipDirs[] = {".git", ".svn", ".hg", "node_modules", "build", ".vs", "vcpkg_installed", "dist", "out", "target", "bin", "obj"};
-    std::vector<ProjectSymbol> out;
-    std::error_code ec;
-    size_t filesSeen = 0;
-    for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end; it != end && out.size() < 40000 && filesSeen < 6000; it.increment(ec)) {
-        if (ec) break;
-        if (it->is_directory(ec)) {
-            std::string name = it->path().filename().string();
-            bool skipped = rules.excludesFolder(name, it->path().generic_string());
-            for (auto skip : skipDirs) if (name == skip) skipped = true;
-            if (skipped) it.disable_recursion_pending();
-            continue;
-        }
-        if (rules.excludesFile(it->path().filename().string(), it->path().generic_string())) continue;
-        std::string ext = lowered(it->path().extension().string());
-        bool known = false;
-        for (auto e : sourceExts) if (ext == e) { known = true; break; }
-        if (!known || it->file_size(ec) > 2u * 1024u * 1024u) continue;
-        ++filesSeen;
-        std::ifstream in(it->path(), std::ios::binary);
-        std::string line;
-        size_t lineNo = 0;
-        bool cLike = ext == ".c" || ext == ".cc" || ext == ".cpp" || ext == ".cxx" || ext == ".h" || ext == ".hpp" || ext == ".hh" || ext == ".cs" || ext == ".java";
-        while (std::getline(in, line)) {
-            ++lineNo;
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            if (line.size() > 400) continue;
-            std::smatch m;
-            if (std::regex_search(line, m, keywordDef)) out.push_back({m[2].str(), it->path().string(), m[1].str(), lineNo});
-            else if (cLike && !line.empty() && line[0] != ' ' && line[0] != '\t' && line[0] != '#' && std::regex_match(line, m, cFunction)) {
-                std::string name = m[1].str();
-                if (name != "if" && name != "for" && name != "while" && name != "switch" && name != "return" && name != "else")
-                    out.push_back({name, it->path().string(), "function", lineNo});
-            }
-        }
-    }
-    return out;
-}
-
-static std::vector<ProjectSymbol> scanRoots(const Application& app, const std::vector<std::string>& roots) {
-    std::vector<ProjectSymbol> all;
-    for (auto& root : roots) { auto part = scanProjectSymbols(root, app.excludeRulesFor(root)); all.insert(all.end(), part.begin(), part.end()); }
-    return all;
-}
-
-void Application::updateProjectSymbolResults(const std::string& pattern) {
-    if (sidebarRoot_.empty()) return;
-    uint32_t now = SDL_GetTicks();
-    std::string rootsKey;
-    for (auto& root : projectRoots()) rootsKey += root + "|";
-    if (projectSymbolNames_.empty() || now - projectSymbolsBuiltAt_ > 15000 || projectSymbolsRoot_ != rootsKey) {
-        projectSymbolNames_.clear(); projectSymbolPaths_.clear(); projectSymbolLines_.clear();
-        for (auto& sym : scanRoots(*this, projectRoots())) {
-            projectSymbolNames_.push_back(sym.name + "  (" + sym.kind + ")");
-            projectSymbolPaths_.push_back(sym.path);
-            projectSymbolLines_.push_back(sym.line);
-        }
-        projectSymbolsBuiltAt_ = now; projectSymbolsRoot_ = rootsKey;
-    }
-    std::string needle = lowered(pattern);
-    std::error_code ec;
-    for (size_t i = 0; i < projectSymbolNames_.size() && goto_.items.size() < 200; ++i) {
-        if (!needle.empty() && lowered(projectSymbolNames_[i]).find(needle) == std::string::npos) continue;
-        goto_.items.push_back(projectSymbolNames_[i]);
-        std::string shown = fs::relative(projectSymbolPaths_[i], sidebarRoot_, ec).generic_string();
-        if (ec || shown.rfind("..", 0) == 0) shown = projectSymbolPaths_[i];
-        ec.clear();
-        goto_.subtexts.push_back(shown + ":" + std::to_string(projectSymbolLines_[i]));
-        goto_.data.push_back(projectSymbolPaths_[i] + "|" + std::to_string(projectSymbolLines_[i]));
-    }
-}
-
 void Application::updateBuildPickerResults(const std::string& pattern) {
     auto choices = allBuildChoices(paths_, sidebarRoot_);
     std::string needle = lowered(pattern);
@@ -538,18 +454,6 @@ void Application::openLocation(const std::string& path, size_t line) {
         selections_.clear(); selections_.emplace_back(lineStartForLine(line - 1));
         ensureCursorVisible();
     }
-}
-
-void Application::gotoDefinition() {
-    std::string word = wordOrSelectionAtCursor();
-    if (word.empty()) return;
-    if (sidebarRoot_.empty()) { pluginStatusText_ = "Goto Definition needs an open folder"; pluginStatusUntil_ = SDL_GetTicks() + 3000; return; }
-    auto symbols = scanRoots(*this, projectRoots());
-    std::vector<const ProjectSymbol*> hits;
-    for (auto& s : symbols) if (s.name == word) hits.push_back(&s);
-    if (hits.size() == 1) { openLocation(hits[0]->path, hits[0]->line); return; }
-    if (hits.empty()) { pluginStatusText_ = "Definition of \"" + word + "\" not found"; pluginStatusUntil_ = SDL_GetTicks() + 3000; return; }
-    openGotoWithPrefix("@@" + word);
 }
 
 void Application::gotoReference() {

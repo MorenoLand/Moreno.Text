@@ -38,7 +38,7 @@ void Titlebar::buildMenu() {
         {{"Command Palette...","Ctrl+Shift+P",[]{ Application::instance().commandPalette(); }},{"Snippets...","",[]{ Application::instance().openSnippetPicker(); }},{"","",nullptr,true},{"New Plugin...","",[]{ Application::instance().newPlugin(); }},{"New Snippet...","",[]{ Application::instance().newSnippet(); }},{"New Syntax...","",[]{ Application::instance().newSyntax(); }},{"New Build System...","",[]{ Application::instance().newBuildSystem(); }},{"View Package File...","",[]{ Application::instance().openPackageFilePicker(); }},{"","",nullptr,true},{"Build","Ctrl+B",[]{ Application::instance().runBuild(); }},{"Build With...","Ctrl+Shift+B",[]{ Application::instance().openBuildPicker(); }},{"Cancel Build","Ctrl+Break",[]{ Application::instance().cancelBuild(); }},{"","",nullptr,true},{"Record Macro","Ctrl+Q",[]{ Application::instance().toggleMacroRecording(); }},{"Playback Macro","Ctrl+Shift+Q",[]{ Application::instance().playMacro(); }},{"Save Macro","",[]{ Application::instance().saveMacro(); }},{"Save Macro As...","",[]{ Application::instance().saveMacroAs(); }},{"Run Macro File...","",[]{ Application::instance().runMacroFile(""); }}},
         {{"Settings","",[]{ Application::instance().openSettingsSplit(); }},{"Settings - User","",[]{ Application::instance().openSettingsFile(); }},{"Import Vim Settings","",[]{ Application::instance().importVimSettings(false); }},{"Import Neovim Settings","",[]{ Application::instance().importVimSettings(true); }},{"","",nullptr,true},{"Key Bindings","",[]{ Application::instance().openKeyBindingsFile(); }},{"Mouse Bindings","",[]{ Application::instance().openMouseBindings(); }},{"Browse Packages...","",[]{ Application::instance().browsePackages(); }},{"File Associations...","",[]{ Application::instance().showFileAssociations(); }},{"Select Color Scheme...","",[]{ Application::instance().openColorSchemePicker(); }},{"Customize Color Scheme","",[]{ Application::instance().customizeColorScheme(); }},{"Increase Font Size","Ctrl+=",[]{ Application::instance().changeFontSize(1); }},{"Decrease Font Size","Ctrl+-",[]{ Application::instance().changeFontSize(-1); }},{"Reset Font Size","",[]{ Application::instance().resetFontSize(); }}},
         {{"Open Project...","",[]{ Application::instance().openProject(); }},{"Switch Project...","Alt+Shift+P",[]{ Application::instance().openRecentProjectPicker(); }},{"Save Project As...","",[]{ Application::instance().saveProjectAs(); }},{"Close Project","",[]{ Application::instance().closeProject(); }},{"","",nullptr,true},{"Open Workspace...","",[]{ Application::instance().workspaceDialog(false); }},{"Save Workspace As...","",[]{ Application::instance().workspaceDialog(true); }},{"Close Workspace","",[]{ Application::instance().closeWorkspace(); }},{"","",nullptr,true},{"Edit Project","",[]{ Application::instance().editProject(); }},{"","",nullptr,true},{"Add Folder to Project...","",[]{ Application::instance().addFolderDialog(); }},{"Remove all Folders from Project","",[]{ Application::instance().closeFolder(); }},{"Refresh Folders","",[]{ Application::instance().refreshFolder(); }}},
-        {{"Documentation","",[]{ Application::instance().openDocumentation(); }},{"Report a Bug","",[]{ Application::instance().reportBug(); }},{"","",nullptr,true},{"About Moreno Text","",[]{ Application::instance().showAbout(); }}},
+        {{"Documentation","",[]{ Application::instance().openDocumentation(); }},{"Report a Bug","",[]{ Application::instance().reportBug(); }},{"Indexing Status...","",[]{ Application::instance().openIndexStatus(); }},{"","",nullptr,true},{"About Moreno Text","",[]{ Application::instance().showAbout(); }}},
     };
     // Group long menus into flyouts, then drop separators that end up between two flyouts.
     auto& edit = submenus_[1];
@@ -464,6 +464,7 @@ void Titlebar::updateButtonPositions(int ww) {
 }
 
 void Titlebar::appendSolidRects(std::vector<float>& v) {
+    if (height_ <= 0.f) return;
     auto ar = [&](float x0,float y0,float x1,float y1,float cr,float cg,float cb,float ca) {
         v.insert(v.end(),{x0,y0,0,0,cr,cg,cb,ca, x0,y1,0,0,cr,cg,cb,ca, x1,y1,0,0,cr,cg,cb,ca, x0,y0,0,0,cr,cg,cb,ca, x1,y1,0,0,cr,cg,cb,ca, x1,y0,0,0,cr,cg,cb,ca});
     };
@@ -478,6 +479,7 @@ void Titlebar::appendSolidRects(std::vector<float>& v) {
 }
 
 void Titlebar::drawForeground(FontAtlas& font) {
+    if (height_ <= 0.f) return;
     UiTheme::ChromeScope chromeScope;
     if (iconTex_) {
         GLRenderer::setDrawMode(1);
@@ -654,7 +656,7 @@ void Titlebar::openBarMenu(int index) {
 }
 
 SDL_HitTestResult Titlebar::hitTest(int mx, int my, SDL_Window* window) {
-    if (Application::instance().isBorderlessMaximized()) return SDL_HITTEST_NORMAL;
+    if (height_ <= 0.f || Application::instance().isBorderlessMaximized()) return SDL_HITTEST_NORMAL;
     int ww, wh; SDL_GetWindowSize(window, &ww, &wh);
     int re = static_cast<int>(resizeEdge_);
     bool left = mx >= 0 && mx < re;

@@ -543,7 +543,7 @@ int Application::run(int argc, char** argv) {
         }
         static int frames = 0;
         if (frames < 3) startupTick("frame start");
-        handleEvents(); pollOpenRequests(); autoScrollSelectionDrag();
+        handleEvents(); pollOpenRequests(); pollIndexing(); autoScrollSelectionDrag();
         if (acPending_ && (Sint32)(SDL_GetTicks() - acDueAt_) >= 0) { acPending_ = false; updateAutocomplete(); } update(); render();
         if (showWindowPending_ && window_) { SDL_ShowWindow(window_); showWindowPending_ = false; }  // shown once the first frame is drawn, so it never appears blank
         if (frames < 3) { startupTick("frame done"); ++frames; }
@@ -3400,6 +3400,7 @@ static const ExtraPaletteCommand extraPaletteCommands[] = {
     {"Spell Check: Add Word to Dictionary","",[](Application& a){ a.addWordToDictionary(); }},
     {"Spell Check: Choose Dictionary","",[](Application& a){ a.openDictionaryPicker(); }},
     {"UI: Select Font","",[](Application& a){ a.openFontPicker(); }},
+    {"Project: Indexing Status","",[](Application& a){ a.openIndexStatus(); }},
     {"Preferences: Settings - Syntax Specific","",[](Application& a){ a.openSyntaxSettings(); }},
     {"UI: Select Color Scheme","",[](Application& a){ a.openColorSchemePicker(); }},
     {"Preferences: Settings","",[](Application& a){ a.openSettingsSplit(); }},
@@ -3763,6 +3764,9 @@ void Application::updateGotoResults() {
     } else if (q[0] == '|') {
         gotoMode_ = Fonts;
         updateFontResults(q.substr(1));
+    } else if (q[0] == '<') {
+        gotoMode_ = IndexStatus;
+        updateIndexStatusResults();
     } else if (q[0] == '=') {
         gotoMode_ = ColorSchemes;
         updateColorSchemeResults(q.substr(1));
@@ -4248,7 +4252,7 @@ void Application::openSettingsSplit() {
         out << "// Moreno Text default settings. Edits here are discarded.\n"
                "// Copy a setting into your user settings (right) to change it.\n{\n"
                "\t\"font_face\": \"Consolas\",\n\t\"font_size\": 12,\n\t\"font_bold\": false,\n\t\"sidebar_font_size\": 11,\n\t\"tab_font_size\": 12,\n"
-               "\t\"tab_size\": 2,\n\t\"translate_tabs_to_spaces\": true,\n\t\"auto_indent\": true,\n\t\"word_wrap\": false,\n\t\"wrap_width\": 0,\n"
+               "\t\"tab_size\": 2,\n\t\"translate_tabs_to_spaces\": true,\n\t\"auto_indent\": true,\n\t\"word_wrap\": false,\n\t\"wrap_width\": 0,\n\t\"index_files\": true,\n"
                "\t\"line_numbers\": true,\n\t\"highlight_line\": true,\n\t\"match_brackets\": true,\n\t\"match_tags\": true,\n\t\"match_selection\": true,\n"
                "\t\"auto_match_enabled\": true,\n\t\"scroll_past_end\": true,\n\t\"draw_white_space\": \"selection\",\n"
                "\t\"minimap_visible\": true,\n\t\"sidebar_visible\": false,\n"
@@ -4306,6 +4310,7 @@ void Application::importVimSettings(bool neovim) {
 
 void Application::handleEvents() {
     SDL_Event e;
+    auto acceptRow = [] { SDL_Event enter{}; enter.type = SDL_KEYDOWN; enter.key.state = SDL_PRESSED; enter.key.keysym.sym = SDLK_RETURN; SDL_PushEvent(&enter); };   // a click on a row of an overlay does what Enter does
     while (SDL_PollEvent(&e)) {
         if (e.type == SDL_QUIT) { running_ = false; return; }
         if (handleMiddleColumnSelect(e)) continue;
@@ -4624,6 +4629,7 @@ void Application::handleEvents() {
                         applyColorScheme(path);
                         continue;
                     }
+                    if (gotoMode_ == IndexStatus) { chooseIndexStatusRow(); continue; }
                     if (gotoMode_ == Fonts && goto_.selected < (int)goto_.data.size()) {
                         std::string name = goto_.data[goto_.selected];
                         goto_.active = false;
@@ -4959,7 +4965,7 @@ void Application::handleEvents() {
                     setPaletteScroll(my);
                 } else if (mx >= ox && mx < trackX - 2.f && my >= listY && my < listY + listH) {
                     int index = commandPalette_.scroll + (int)((my - listY) / rowH);
-                    if (index >= 0 && index < total) commandPalette_.selected = index;
+                    if (index >= 0 && index < total) { commandPalette_.selected = index; acceptRow(); }
                 }
                 continue;
             }
@@ -4974,7 +4980,13 @@ void Application::handleEvents() {
                 else { goto_.cur = pos; if (!(SDL_GetModState() & KMOD_SHIFT)) goto_.anc = pos; inputDrag_ = 4; }
                 continue;
             }
+            const int total = (int)goto_.items.size(), visible = std::min(total, 12), first = std::clamp(goto_.selected - visible + 1, 0, std::max(0, total - visible));
+            const int row = my >= goy + 38.f ? (int)((my - goy - 38.f) / 24.f) : -1;
+            if (mx >= gox && mx < gox + gow && row >= 0 && row < visible) { goto_.selected = first + row; acceptRow(); }
+            else goto_.active = false;
+            continue;
         }
+        if (goto_.active && e.type == SDL_MOUSEWHEEL && !goto_.items.empty()) { goto_.selected = std::clamp(goto_.selected - e.wheel.y * 3, 0, (int)goto_.items.size() - 1); continue; }
         if ((goto_.active || commandPalette_.active || (acActive_ && !acItems_.empty())) &&
             (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP || e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEWHEEL)) {
             continue;
@@ -5430,6 +5442,7 @@ void Application::handleEvents() {
             // status bar click
             if (my >= fwh - sbH && my < fwh) {
                 float editorRight = fww;
+                if (indexLabelW_ > 0.f && mx >= indexLabelX_ && mx <= indexLabelX_ + indexLabelW_) { openIndexStatus(); continue; }
                 float indentX = statusbar_->indentLabelX(), indentW = statusbar_->indentLabelW();
                 float synX = statusbar_->syntaxLabelX(), synW = statusbar_->syntaxLabelW();
                 if (mx >= indentX && mx <= indentX + indentW + 10.f) {
@@ -5441,12 +5454,12 @@ void Application::handleEvents() {
                 }
             }
             // gutter fold click
-            if (my > tbH && mx < gutterW) {
+            if (my > tbH && mx < gutterW && !gutter_->hidden()) {
                 const TextRow row = rowAt(rowAtY(my));
                 computeLineIndents();
                 if (row.first && row.removed < 0 && (isFoldableLine(row.line) || isFoldStart(row.line))) { toggleFold(row.line); continue; }
             }
-            if (my > tbH && mx >= gutterW) {
+            if (my > tbH && (mx >= gutterW || gutter_->hidden())) {
                 if (activeTab_ < tabs_.size() && tabs_[activeTab_].preview) { tabs_[activeTab_].preview = false; saveSession(); }
                 auto mod = SDL_GetModState();
                 const TextRow row = rowAt(rowAtY(my));
@@ -6200,6 +6213,7 @@ void Application::update() {
     if (sidebarRefreshPending_.exchange(false) && !sidebarRoot_.empty()) {
         refreshSidebarTree();   // keeps the folders that are open
         refreshGitStatus();
+        indexStale_ = true;
     } else if (sidebarVisible_ && !sidebarRoot_.empty() && SDL_GetTicks() - gitStatusAt_ > 20000) refreshGitStatus();
     if (syntaxDirty_) {
         syntax_->parse(textBuffer);
@@ -6403,6 +6417,10 @@ void Application::render() {
     std::vector<std::pair<size_t, float>> numbers;
     for (const auto& [index, row] : shown) if (row.first && row.removed < 0) numbers.emplace_back(row.line, rowY(index));
     gutter_->draw(fontAtlas(), lineCount, currentLine, numbers, activePaneLeft, fwh - sbH, tbH);
+    if (gutter_->hidden()) for (const auto& [index, row] : shown) if (row.removed < 0 && row.line == currentLine) {   // the current line runs through the margin too
+        const auto c = syntax_->lineHighlightColor();
+        addSolid(activePaneLeft, std::max(tbH, rowY(index)), gutterRight, std::min(editorBottom, rowY(index) + lineStep), c.r, c.g, c.b, 1.f);
+    }
     drawModificationMarkers(gutterRight, textOriginY, lineStep, tbH, editorBottom);
     drawPluginGutterIcons(gutterRight, textOriginY, lineStep, tbH, editorBottom, firstRenderLine, lastRenderLine);
     flushSolid();
@@ -6544,7 +6562,7 @@ void Application::render() {
             const float gy = rowY(index);
             if (!row.first || row.removed >= 0 || gy + lineStep < tbH || gy > editorBottom) continue;
             const bool folded = isFoldStart(row.line);
-            if (folded || (isFoldableLine(row.line) && (!fadeFold_ || gutterHot))) {   // fade_fold_buttons: arrows appear while the mouse is over the gutter
+            if (!gutter_->hidden() && (folded || (isFoldableLine(row.line) && (!fadeFold_ || gutterHot)))) {   // fade_fold_buttons: arrows appear while the mouse is over the gutter
                 Shapes::chevron(fv, activePaneLeft + 10.f, gy + lineStep / 2.f, 3.2f, folded ? Shapes::Direction::Right : Shapes::Direction::Down, UiTheme::instance().m(0.62f, 0.64f, 0.67f), folded ? 1.f : 0.7f);
             }
             if (bookmarks_.count((int)row.line)) {
@@ -6746,12 +6764,22 @@ void Application::render() {
     statusbar_->appendSolidRects(uiFontAtlas(), solidVerts_, fww, fwh, position, branch);
     flushSolid();
     statusbar_->drawText(uiFontAtlas(), fww, fwh, syntax_->languageName(), useTabs_, tabSize_, branch, position);
+    std::string indexText;
+    float indexPart = 0.f;
+    indexLabelW_ = 0.f;
+    if (statusBarVisible_ && indexProgress(indexText, indexPart)) {   // how far the symbol index is, with a bar
+        const auto& ui = UiTheme::instance();
+        const float barW = 64.f, barX = statusbar_->indentLabelX() - 24.f - barW, barY = std::floor(fwh - sbH * 0.5f) - 1.5f;
+        indexLabelX_ = barX - 10.f - uiFontAtlas().measureText(indexText); indexLabelW_ = barX + barW - indexLabelX_;
+        Shapes::roundRect(solidVerts_, barX, barY, barX + barW, barY + 3.f, 1.5f, ui.button());
+        if (indexPart > 0.f) Shapes::roundRect(solidVerts_, barX, barY, barX + std::max(3.f, barW * indexPart), barY + 3.f, 1.5f, ui.accent());
+        flushSolid();
+        uiFontAtlas().drawText(indexText, indexLabelX_, fwh - sbH + (sbH - uiFontAtlas().lineHeight()) * 0.5f, 0.72f, 0.73f, 0.75f, 1.f);
+    }
     if (!pluginStatusText_.empty() && SDL_GetTicks() < pluginStatusUntil_) {
-        char indent[64];
-        snprintf(indent, sizeof(indent), useTabs_ ? "Tab Size: %d" : "Spaces: %d", tabSize_);
         float statusX = 12.f + uiFontAtlas().measureText(position) + 22.f;
         if (!branch.empty()) statusX += 16.f + uiFontAtlas().measureText(branch) + 24.f;
-        float statusRight = fww - 12.f - uiFontAtlas().measureText(syntax_->languageName()) - uiFontAtlas().measureText(indent) - 48.f;
+        const float statusRight = (indexLabelW_ > 0.f ? indexLabelX_ : statusbar_->indentLabelX()) - 24.f;
         if (statusRight - statusX >= 72.f) {
             uiFontAtlas().drawTextClipped(pluginStatusText_, statusX, fwh - sbH + (sbH - uiFontAtlas().lineHeight()) * 0.5f, statusX, statusRight, 0.72f, 0.78f, 0.92f, 1.f);
         }
@@ -6836,7 +6864,7 @@ void Application::render() {
         Shapes::roundRect(solidVerts_, ox + 6.f, oy + 6.f, ox + ow - 6.f, oy + headerH - 5.f, 4.f, ui.field());
         if (goto_.selected >= first && goto_.selected < first + visible) Shapes::roundRect(solidVerts_, ox + 5.f, oy + headerH + (goto_.selected - first) * rowH, ox + ow - 5.f, oy + headerH + (goto_.selected - first + 1) * rowH, 4.f, ui.selected());
         flushSolid();
-        const char* modeLabel = promptActive_ ? promptCaption_.c_str() : gotoMode_ == Symbols ? "Symbols" : gotoMode_ == Lines ? "Go to Line" : gotoMode_ == Words ? "Words" : gotoMode_ == ProjectSymbols ? "Project Symbols" : gotoMode_ == Builds ? "Build" : gotoMode_ == ColorSchemes ? "Color Scheme" : gotoMode_ == Snippets ? "Snippets" : gotoMode_ == PasteHistory ? "Paste History" : gotoMode_ == Encodings ? "Encoding" : gotoMode_ == Projects ? "Projects" : gotoMode_ == PackageFiles ? "Package Files" : gotoMode_ == SpellSuggest ? "Spelling" : gotoMode_ == Dictionaries ? "Dictionary" : gotoMode_ == UiThemes ? "Theme" : gotoMode_ == Fonts ? "Font" : "Files";
+        const char* modeLabel = promptActive_ ? promptCaption_.c_str() : gotoMode_ == Symbols ? "Symbols" : gotoMode_ == Lines ? "Go to Line" : gotoMode_ == Words ? "Words" : gotoMode_ == ProjectSymbols ? "Project Symbols" : gotoMode_ == Builds ? "Build" : gotoMode_ == ColorSchemes ? "Color Scheme" : gotoMode_ == Snippets ? "Snippets" : gotoMode_ == PasteHistory ? "Paste History" : gotoMode_ == Encodings ? "Encoding" : gotoMode_ == Projects ? "Projects" : gotoMode_ == PackageFiles ? "Package Files" : gotoMode_ == SpellSuggest ? "Spelling" : gotoMode_ == Dictionaries ? "Dictionary" : gotoMode_ == UiThemes ? "Theme" : gotoMode_ == Fonts ? "Font" : gotoMode_ == IndexStatus ? "Index" : "Files";
         const float modeW = font.measureText(modeLabel) * 0.86f, smallDy = (rowH - font.lineHeight() * 0.86f) * 0.5f;
         font.drawTextScaled(modeLabel, ox + ow - modeW - 14.f, oy + 6.f + (27.f - font.lineHeight() * 0.86f) * 0.5f, 0.86f, 0.55f, 0.57f, 0.60f, 1.f);
         drawInput(fontAtlas(), goto_.query, goto_.cur, goto_.anc, ox + 14.f, oy + 6.f, 27.f, ox + ow - modeW - 24.f, true);
@@ -7085,6 +7113,7 @@ void Application::shutdown() {
         if (w >= 400 && h >= 300) { auto& settings = SettingsManager::instance(); settings.set("window_x", x); settings.set("window_y", y); settings.set("window_width", w); settings.set("window_height", h); settings.save(); }
     }
     sidebarWatchRunning_ = false;
+    indexJob_.reset();
     if (popupWin_) { SDL_DestroyWindow(popupWin_); popupWin_ = nullptr; }
 #ifdef _WIN32
     if (nativeWindowHandle_) RemovePropA(reinterpret_cast<HWND>(nativeWindowHandle_), MorenoWindowPropName);

@@ -14,6 +14,7 @@ int Gutter::digitCount(size_t n) { int d = 1; while (n >= 10) { n /= 10; ++d; } 
 
 void Gutter::draw(FontAtlas& font, size_t totalLines, size_t currentLine,
                   const std::vector<std::pair<size_t, float>>& lines, float originX, float windowH, float titlebarH) {
+    if (hidden_) return;
     int digits = digitCount(totalLines);
     float charW = font.measureText("8");
     width_ = digits * charW + padding_ * 2 + 12.f;

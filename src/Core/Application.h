@@ -29,6 +29,8 @@ class Minimap;
 class StatusBar;
 class SyntaxHighlighter;
 class FileBackedBuffer;
+struct SymbolIndex;
+struct IndexJob;
 
 struct AppPaths {
     std::string exeDir, dataDir, packagesDir, installedPackagesDir;
@@ -563,6 +565,7 @@ public:
     void openBuildPicker();
     void gotoDefinition();
     void gotoReference();
+    void openIndexStatus();
     void commandGotoSymbolInProject() { openGotoWithPrefix("@@"); }
     void openLocation(const std::string& path, size_t line);
     void previousResult();
@@ -678,13 +681,24 @@ private:
     void showBuildTab();
     void indexBuildResults();
     void updateProjectSymbolResults(const std::string& pattern);
+    std::string indexKey();
+    void startIndexing();
+    void pollIndexing();
+    bool indexProgress(std::string& text, float& part) const;
+    void refreshGotoRows();
+    void updateIndexStatusResults();
+    void chooseIndexStatusRow();
+    void settleDefinition();
+    std::shared_ptr<const SymbolIndex> symbolIndex_;
+    std::shared_ptr<IndexJob> indexJob_;
+    uint32_t indexedAt_ = 0;
+    bool indexStale_ = false;
+    float indexLabelX_ = 0.f, indexLabelW_ = 0.f;
+    std::string definitionWord_;   // Goto Definition waiting for the index, and where it was asked for
+    std::pair<size_t, size_t> definitionFrom_{0, 0};
     void updateBuildPickerResults(const std::string& pattern);
     std::shared_ptr<BuildJob> buildJob_;
     std::string buildSystemName_, buildFileRegex_, buildWorkDir_;
-    std::vector<std::string> projectSymbolNames_, projectSymbolPaths_;
-    std::vector<size_t> projectSymbolLines_;
-    uint32_t projectSymbolsBuiltAt_ = 0;
-    std::string projectSymbolsRoot_;
     void openFindHit(size_t index);
     std::vector<std::pair<std::string, size_t>> findHits_;
     std::vector<std::pair<size_t, size_t>> findResultLines_;  // buffer line -> index into findHits_
@@ -693,7 +707,9 @@ private:
     std::string killRing_;
     std::string wordOrSelectionAtCursor() const;
     bool tabsVisible_ = true, statusBarVisible_ = true, distractionFree_ = false;
-    bool dfSavedSidebar_ = false, dfSavedMinimap_ = false, dfSavedTabs_ = true, dfSavedStatus_ = true, dfSavedFullscreen_ = false;
+    bool dfSavedSidebar_ = false, dfSavedMinimap_ = false, dfSavedTabs_ = true, dfSavedStatus_ = true, dfSavedFullscreen_ = false, dfSavedWrap_ = false;
+    float centeredColumn();
+    void placeTextColumn();
     std::vector<std::pair<size_t, size_t>> jumpStack_;
     size_t jumpIndex_ = 0;
     Application() = default;
@@ -888,7 +904,7 @@ private:
     FindState find_;
     int findFocus_ = 0;
     GotoState goto_;
-    enum GotoMode { Files, Symbols, Lines, Words, ProjectSymbols, Builds, ColorSchemes, Snippets, PasteHistory, Encodings, Projects, PackageFiles, SpellSuggest, Dictionaries, UiThemes, Fonts } gotoMode_ = Files;
+    enum GotoMode { Files, Symbols, Lines, Words, ProjectSymbols, Builds, ColorSchemes, Snippets, PasteHistory, Encodings, Projects, PackageFiles, SpellSuggest, Dictionaries, UiThemes, Fonts, IndexStatus } gotoMode_ = Files;
     void updateGotoResults();
     CommandPaletteState commandPalette_;
     std::string pluginStatusText_;
