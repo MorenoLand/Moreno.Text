@@ -4358,7 +4358,8 @@ void Application::handleEvents() {
     SDL_Event e;
     auto acceptRow = [] { SDL_Event enter{}; enter.type = SDL_KEYDOWN; enter.key.state = SDL_PRESSED; enter.key.keysym.sym = SDLK_RETURN; SDL_PushEvent(&enter); };   // a click on a row of an overlay does what Enter does
     while (SDL_PollEvent(&e)) {
-        if (e.type == SDL_QUIT) { quit(); if (!running_) return; continue; }
+        // Closing from the taskbar or with Alt+F4 only sends a quit when no other window exists, and the menus have their own
+        if (e.type == SDL_QUIT || (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_CLOSE && e.window.windowID == SDL_GetWindowID(window_))) { quit(); if (!running_) return; continue; }
         if (handleMiddleColumnSelect(e)) continue;
         if (pluginPopup_.active && e.type == SDL_MOUSEBUTTONDOWN && e.button.button == 1 && handlePopupClick(static_cast<float>(e.button.x), static_cast<float>(e.button.y))) continue;
         if (pluginPopup_.active && (e.type == SDL_MOUSEBUTTONDOWN || (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE))) pluginPopup_.active = false;

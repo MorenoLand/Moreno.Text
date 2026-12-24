@@ -239,6 +239,10 @@ int Application::runSelfTest(const std::string& resultPath) {
         check("the drag goes on over the title bar and ends there", sidebarWidth_ == 300.f && !sidebarResizing_, std::to_string(sidebarWidth_));
         mouse(SDL_MOUSEMOTION, 600, y, false);
         check("the cursor changes back away from the divider", !sidebarDividerHover_ && SDL_GetCursor() != sidebarResizeCursor_);
+        SDL_Event close{}; close.type = SDL_WINDOWEVENT; close.window.event = SDL_WINDOWEVENT_CLOSE; close.window.windowID = SDL_GetWindowID(window_);
+        SDL_PushEvent(&close); handleEvents();
+        check("closing from the taskbar quits", !running_);
+        running_ = true;
         sidebarWidth_ = savedWidth;
         SettingsManager::instance().set("sidebar_width", static_cast<int>(savedWidth)); SettingsManager::instance().save();
         closeFolder();
