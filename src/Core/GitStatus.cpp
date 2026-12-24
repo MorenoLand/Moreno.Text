@@ -25,6 +25,7 @@ std::string quoted(const std::string& text) {
 }
 
 // Runs `git <args>` in `dir`, returns what it wrote to stdout. Empty when git is missing or fails.
+// Without optional locks a status never writes the index, which the folder watcher would see as a change.
 std::string runGit(const std::string& dir, const std::string& args) {
     std::string output;
 #ifdef _WIN32
@@ -40,7 +41,7 @@ std::string runGit(const std::string& dir, const std::string& args) {
     si.hStdInput = nullptr;
     si.wShowWindow = SW_HIDE;
     PROCESS_INFORMATION pi{};
-    std::string command = "git -C " + quoted(dir) + " " + args;
+    std::string command = "git --no-optional-locks -C " + quoted(dir) + " " + args;
     if (CreateProcessA(nullptr, command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
         CloseHandle(writeEnd);
         char buffer[8192];
@@ -54,7 +55,7 @@ std::string runGit(const std::string& dir, const std::string& args) {
     }
     CloseHandle(readEnd);
 #else
-    std::string command = "git -C " + quoted(dir) + " " + args + " 2>/dev/null";
+    std::string command = "git --no-optional-locks -C " + quoted(dir) + " " + args + " 2>/dev/null";
     if (FILE* pipe = popen(command.c_str(), "r")) {
         char buffer[8192];
         size_t got;

@@ -203,6 +203,53 @@ int Application::runSelfTest(const std::string& resultPath) {
         fs::remove_all(dir, ec);
     }
 
+    {   // side bar: folders stay open when files change, and the divider can be dragged
+        const fs::path dir = fs::path(resultPath).parent_path() / "selftest_sidebar";
+        std::error_code ec;
+        fs::remove_all(dir, ec); fs::create_directories(dir / "one" / "two" / "three", ec);
+        std::ofstream(dir / "one" / "two" / "three" / "deep.txt") << "x";
+        const float savedWidth = sidebarWidth_;
+        loadFolder(dir.string());
+        const auto row = [&](const char* name) { for (const SidebarRow& r : sidebarRows()) if (r.node && r.node->name == name) return r.y; return -1.f; };
+        const float top = titlebar_->height() + tabBarH_;
+        const auto toggle = [&](const char* name) { click(60.f, top + row(name) - sidebarScrollY_ + 6.f); };
+        toggle("one"); toggle("two"); toggle("three");
+        check("folders open by clicking", row("deep.txt") > 0.f);
+        check("the side bar starts with the folders", !openFilesShown_ && sidebarFilesH() == 0.f);
+        const auto changed = [&](const char* name) { std::ofstream(dir / "one" / "two" / name) << "x"; sidebarRefreshAt_ = 0; sidebarRefreshPending_ = true; update(); };
+        changed("new.txt"); changed("newer.txt");
+        check("folders stay open when files change", row("newer.txt") > 0.f && row("deep.txt") > 0.f);
+        toggle("one"); changed("third.txt");
+        check("a closed folder stays closed", row("two") < 0.f);
+        toggle("one");
+        check("opening it again shows what was open inside", row("deep.txt") > 0.f && row("third.txt") > 0.f);
+        refreshFolder();
+        check("refreshing keeps folders open", row("deep.txt") > 0.f);
+        const auto mouse = [&](uint32_t type, int x, int y, bool held) {
+            SDL_Event e{}; e.type = type;
+            if (type == SDL_MOUSEMOTION) { e.motion.x = x; e.motion.y = y; e.motion.state = held ? SDL_BUTTON_LMASK : 0; }
+            else { e.button.button = SDL_BUTTON_LEFT; e.button.clicks = 1; e.button.x = x; e.button.y = y; }
+            SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT); SDL_PushEvent(&e); handleEvents();
+        };
+        const int edge = static_cast<int>(sidebarWidth_), y = static_cast<int>(top) + 200;
+        mouse(SDL_MOUSEMOTION, edge + 2, y, false);
+        check("the divider shows the resize cursor", sidebarDividerHover_ && sidebarResizeCursor_ && SDL_GetCursor() == sidebarResizeCursor_);
+        mouse(SDL_MOUSEBUTTONDOWN, edge + 2, y, true); mouse(SDL_MOUSEMOTION, 330, y, true);
+        check("dragging the divider resizes the side bar", sidebarWidth_ == 330.f, std::to_string(sidebarWidth_));
+        mouse(SDL_MOUSEMOTION, 300, 10, true); mouse(SDL_MOUSEBUTTONUP, 300, 10, false);
+        check("the drag goes on over the title bar and ends there", sidebarWidth_ == 300.f && !sidebarResizing_, std::to_string(sidebarWidth_));
+        mouse(SDL_MOUSEMOTION, 600, y, false);
+        check("the cursor changes back away from the divider", !sidebarDividerHover_ && SDL_GetCursor() != sidebarResizeCursor_);
+        SDL_Event close{}; close.type = SDL_WINDOWEVENT; close.window.event = SDL_WINDOWEVENT_CLOSE; close.window.windowID = SDL_GetWindowID(window_);
+        SDL_PushEvent(&close); handleEvents();
+        check("closing from the taskbar quits", !running_);
+        running_ = true;
+        sidebarWidth_ = savedWidth;
+        SettingsManager::instance().set("sidebar_width", static_cast<int>(savedWidth)); SettingsManager::instance().save();
+        closeFolder();
+        fs::remove_all(dir, ec);
+    }
+
     std::ofstream out(resultPath, std::ios::binary | std::ios::trunc);
     out << report.str() << (failures ? "FAILED " : "ALL PASSED ") << failures << "\n";
     return failures ? 1 : 0;
