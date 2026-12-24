@@ -58,7 +58,7 @@ std::vector<size_t> Application::wrapBreaks(std::string_view line, float width, 
 Application::EditorArea Application::editorArea() {
     int ww = 0, wh = 0;
     SDL_GetWindowSize(window_, &ww, &wh);
-    const float w = static_cast<float>(ww), areaBottom = static_cast<float>(wh) - statusbar_->height(), sideW = sidebarVisible_ ? sidebarWidth_ : 0.f;
+    const float w = static_cast<float>(ww), areaBottom = static_cast<float>(wh) - bottomInset(), sideW = sidebarVisible_ ? sidebarWidth_ : 0.f;
     const size_t groups = std::max<size_t>(1, editorGroups_.size());
     const PaneRect pane = paneRectFor(std::min(activeGroup_, groups - 1), groups, sideW, w, titlebar_->height() + tabBarH_, areaBottom);
     size_t columns = 1, rows = 1;

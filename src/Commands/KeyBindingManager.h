@@ -85,7 +85,8 @@ public:
             {{"keys", {"shift+f2"}}, {"command", "prev_bookmark"}},
             {{"keys", {"ctrl+shift+f2"}}, {"command", "clear_bookmarks"}},
             {{"keys", {"ctrl+k", "ctrl+b"}}, {"command", "toggle_side_bar"}},
-            {{"keys", {"ctrl+`"}}, {"command", "toggle_console"}}
+            {{"keys", {"ctrl+`"}}, {"command", "toggle_console"}},
+            {{"keys", {"ctrl+shift+`"}}, {"command", "toggle_terminal"}}
         };
         f << j.dump(2);
     }

@@ -21,6 +21,7 @@
 #include "Platform/FileAssociations.h"
 #include "Core/ExcludeRules.h"
 #include "Core/GitStatus.h"
+#include "Terminal/TerminalPanel.h"
 #include "UI/SidebarMenu.h"
 
 class Titlebar;
@@ -452,6 +453,19 @@ public:
     void openLinkAtCursor();
     void openTerminalIn(const std::string& dir);
     void openTerminalHere();
+    void newTerminal();
+    void showTerminal(bool on);
+    void toggleTerminal();
+    bool terminalShown() const { return terminal_.visible(); }
+    std::string terminalDir() const;
+    void layoutTerminal(int windowW, int windowH);
+    void drawTerminal(float windowH);
+    bool handleTerminalKey(const SDL_Event& e);
+    bool handleTerminalMouse(const SDL_Event& e);
+    float bottomInset() const;   // height of the status bar and the terminal below the text
+    void setStatus(const std::string& text);
+    TerminalPanel terminal_;
+    SDL_Cursor* panelResizeCursor_ = nullptr;
     void openInBrowser();
     void openContainingFolder();
     void renameCurrentFile();

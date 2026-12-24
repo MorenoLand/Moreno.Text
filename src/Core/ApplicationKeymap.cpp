@@ -170,6 +170,7 @@ void Application::registerCommandHandlers() {
         if (panel == "replace") commandReplace();
         else if (panel == "find_in_files") commandFindInFiles();
         else if (panel == "console") toggleConsole();
+        else if (panel == "terminal") showTerminal(true);
         else commandFind();
     });
     plain("replace_next", [this] { replaceNext(); });
@@ -197,6 +198,8 @@ void Application::registerCommandHandlers() {
     plain("detect_indentation", [this] { detectIndentation(); });
     plain("open_context_url", [this] { openLinkAtCursor(); });
     plain("open_terminal", [this] { openTerminalHere(); });
+    plain("new_terminal", [this] { newTerminal(); });
+    plain("toggle_terminal", [this] { toggleTerminal(); });
     plain("open_in_browser", [this] { openInBrowser(); });
     plain("open_dir", [this] { openContainingFolder(); });
     plain("copy_path", [this] { SDL_SetClipboardText(openFilePath_.c_str()); });

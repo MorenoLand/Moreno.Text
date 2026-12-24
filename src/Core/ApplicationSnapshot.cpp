@@ -57,6 +57,31 @@ int Application::runSnapshots(const std::string& folder) {
     };
     auto shoot = [&](const char* name) { update(); render(); render(); save(name); };
     shoot("editor");
+    {   // the terminal: what a shell prints, and a sheet with all colors, styles and lines
+        std::ofstream sheet(fs::path(folder) / "sheet.txt", std::ios::binary);
+        for (const char* style : {"0", "1", "2", "3", "4", "7", "9"}) { sheet << "\x1b[" << style << "mstyle " << style << "\x1b[0m "; }
+        sheet << "\r\n";
+        for (int base : {30, 90}) { for (int i = 0; i < 8; ++i) sheet << "\x1b[" << base + i << "mcolor" << i << "\x1b[0m " << "\x1b[" << base + 10 + i << "m  \x1b[0m "; sheet << "\r\n"; }
+        for (int i = 16; i < 88; ++i) sheet << "\x1b[48;5;" << i << "m ";
+        sheet << "\x1b[0m\r\n\xe2\x95\xad\xe2\x94\x80\xe2\x94\x80\xe2\x94\xac\xe2\x94\x80\xe2\x95\xae \xe2\x94\x8f\xe2\x94\x81\xe2\x94\xb3\xe2\x94\x81\xe2\x94\x93 \xe2\x95\x94\xe2\x95\x90\xe2\x95\xa6\xe2\x95\x90\xe2\x95\x97 \xe2\x96\x81\xe2\x96\x82\xe2\x96\x83\xe2\x96\x84\xe2\x96\x85\xe2\x96\x86\xe2\x96\x87\xe2\x96\x88 \xe2\x96\x91\xe2\x96\x92\xe2\x96\x93\r\n";
+        sheet << "\xe2\x94\x9c\xe2\x94\x80\xe2\x94\x80\xe2\x94\xbc\xe2\x94\x80\xe2\x94\xa4 \xe2\x94\xa3\xe2\x94\x81\xe2\x95\x8b\xe2\x94\x81\xe2\x94\xab \xe2\x95\xa0\xe2\x95\x90\xe2\x95\xac\xe2\x95\x90\xe2\x95\xa3 \xe2\x9c\x93 \xe2\x9c\x97 \xe2\x86\x92 \xe4\xbd\xa0\xe5\xa5\xbd\r\n";
+        sheet << "\xe2\x95\xb0\xe2\x94\x80\xe2\x94\x80\xe2\x94\xb4\xe2\x94\x80\xe2\x95\xaf \xe2\x94\x97\xe2\x94\x81\xe2\x94\xbb\xe2\x94\x81\xe2\x94\x9b \xe2\x95\x9a\xe2\x95\x90\xe2\x95\xa9\xe2\x95\x90\xe2\x95\x9d\r\n";
+        sheet.close();
+        const auto run = [&](const std::string& command, uint32_t ms) { terminal_.write(command); for (const uint32_t end = SDL_GetTicks() + ms; SDL_GetTicks() < end; SDL_Delay(10)) { SDL_PumpEvents(); update(); render(); } };
+        openTerminalIn(sidebarRoot_); run("", 1500);
+        const auto focus = [&] { terminal_.setFocused(false); terminal_.setFocused(true); };   // starts the caret's blinking over, so it is in the picture
+        run("git -c safe.directory=* -c color.ui=always log --oneline --graph --stat -4\r", 2500); focus(); shoot("terminal");
+        openTerminalIn(folder); run("", 1500);
+#ifdef _WIN32
+        run("chcp 65001\r", 500); run("cls & type sheet.txt\r", 1500);
+#else
+        run("clear; cat sheet.txt\r", 1500);
+#endif
+        focus(); shoot("terminal_colors");
+        terminal_.setFocused(false); shoot("terminal_unfocused");
+        find_.active = true; shoot("terminal_find"); find_.active = false;
+        terminal_.closeAll();
+    }
     sidebarDividerHover_ = true; shoot("divider"); sidebarDividerHover_ = false;
     fullscreen_ = true;   // already set, so the mode doesn't touch the hidden window
     selections_[0] = SelRange(lineStartForLine(std::min<size_t>(7, totalLines() - 1)));

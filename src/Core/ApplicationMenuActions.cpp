@@ -86,6 +86,7 @@ bool Application::menuChecked(const std::string& label) const {
     if (label == "Vi Mode") return viOn_;
     if (label == "Toggle Minimap") return minimapVisible_;
     if (label == "Show Console") return consoleOpen_;
+    if (label == "Show Terminal") return terminal_.visible();
     if (label == "Save All on Build") return SettingsManager::instance().get<bool>("save_all_on_build", true);
     if (label == "Indent Using Spaces") return !useTabs_;
     if (label == "Indent Using Tabs") return useTabs_;

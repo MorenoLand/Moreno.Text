@@ -81,7 +81,7 @@ bool Application::handleSidebarKey(const SDL_Event& e) {
     sidebarCursor_ = std::min(sidebarCursor_, rows.size() - 1);
     int windowH = 0;
     SDL_GetWindowSize(window_, nullptr, &windowH);
-    const float viewH = static_cast<float>(windowH) - statusbar_->height() - titlebar_->height() - tabBarH_, y = rows[sidebarCursor_].y;
+    const float viewH = static_cast<float>(windowH) - bottomInset() - titlebar_->height() - tabBarH_, y = rows[sidebarCursor_].y;
     if (y - kLabelH < sidebarScrollY_) sidebarScrollY_ = y - kLabelH; else if (y + kRowH * 2.f > sidebarScrollY_ + viewH) sidebarScrollY_ = y + kRowH * 2.f - viewH;
     return true;
 }

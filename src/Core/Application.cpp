@@ -774,6 +774,7 @@ bool Application::init(int argc, char** argv) {
     startupTick("SDL_Init done");
     sidebarResizeCursor_ = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_SIZEWE);
     textCursor_ = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_IBEAM);
+    panelResizeCursor_ = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_SIZENS);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
@@ -1372,7 +1373,7 @@ void Application::loadCaretSettings() {
 void Application::autoScrollSelectionDrag() {
     if (!selecting_ || boxSelActive_ || binaryView_ || selections_.empty()) return;
     int ww, wh; SDL_GetWindowSize(window_, &ww, &wh);
-    float top = titlebar_->height() + tabBarH_, bottom = (float)wh - statusbar_->height();
+    float top = titlebar_->height() + tabBarH_, bottom = (float)wh - bottomInset();
     float left = (sidebarVisible_ ? sidebarWidth_ : 0.f) + gutter_->width() + 8.f, right = (float)ww - (minimapVisible_ ? minimap_->width() : 10.f);
     float mx = (float)mouseX_, my = (float)mouseY_;
     float dy = my < top ? my - top : (my > bottom ? my - bottom : 0.f);
@@ -1603,6 +1604,7 @@ void Application::updateGitBranch() {
 // ── file ops ──
 
 void Application::openFile(const std::string& path, bool preview) {
+    terminal_.setFocused(false);
     std::string absPath;
     try { absPath = fs::absolute(path).string(); } catch (...) { absPath = path; }
     for (size_t i = 0; i < tabs_.size(); ++i) {
@@ -3130,13 +3132,13 @@ bool Application::handleTabBarEvent(const SDL_Event& e, float windowW, float tit
     float maxTabScroll = totalTabsW > visibleW ? totalTabsW - visibleW : 0.f;
     if (consoleOpen_ && e.type == SDL_MOUSEBUTTONDOWN && e.button.button == 1) {
         int wh; SDL_GetWindowSize(window_, nullptr, &wh);
-        float sbH = statusbar_->height();
+        float sbH = bottomInset();
         float consoleTop = (float)wh - sbH - consoleH_;
         if ((float)e.button.y >= consoleTop - 4.f && (float)e.button.y <= consoleTop + 4.f) { consoleResizing_ = true; return true; }
     }
     if (consoleResizing_ && e.type == SDL_MOUSEMOTION) {
         int wh; SDL_GetWindowSize(window_, nullptr, &wh);
-        float sbH = statusbar_->height();
+        float sbH = bottomInset();
         float newH = (float)wh - sbH - (float)e.motion.y;
         consoleH_ = std::clamp(newH, 60.f, (float)wh * 0.75f);
         return true;
@@ -3465,6 +3467,8 @@ static const ExtraPaletteCommand extraPaletteCommands[] = {
     {"File: Open Containing Folder","",[](Application& a){ a.openContainingFolder(); }},
     {"File: Open in Browser","",[](Application& a){ a.openInBrowser(); }},
     {"File: Open Terminal Here","",[](Application& a){ a.openTerminalHere(); }},
+    {"Terminal: New","",[](Application& a){ a.newTerminal(); }},
+    {"View: Toggle Terminal","Ctrl+Shift+`",[](Application& a){ a.showTerminal(!a.terminalShown()); }},
     {"File: Rename...","",[](Application& a){ a.renameCurrentFile(); }},
     {"Next File","Ctrl+PageDown",[](Application& a){ a.nextTab(); }},
     {"Previous File","Ctrl+PageUp",[](Application& a){ a.previousTab(); }},
@@ -3577,7 +3581,7 @@ Application::FindBarLayout Application::findBarLayout(float windowW, float windo
     FindBarLayout l;
     const bool replace = find_.replaceActive;
     auto width = [](const char* a, const char* b) { return std::max({60.f, uiFontAtlas().measureText(a) + 24.f, uiFontAtlas().measureText(b) + 24.f}); };
-    l.h = findBarHeight(); l.y = windowH - statusbar_->height() - l.h;
+    l.h = findBarHeight(); l.y = windowH - bottomInset() - l.h;
     l.row1 = l.y + (kFindRowH - l.fieldH) * 0.5f; l.row2 = l.row1 + kFindRowH;
     l.closeX = windowW - l.closeW - 8.f;
     l.w1 = replace ? width("Find", "Find All") : width("Find", "Find");
@@ -4406,6 +4410,9 @@ void Application::handleEvents() {
     while (SDL_PollEvent(&e)) {
         // Closing from the taskbar or with Alt+F4 only sends a quit when no other window exists, and the menus have their own
         if (e.type == SDL_QUIT || (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_CLOSE && e.window.windowID == SDL_GetWindowID(window_))) { quit(); if (!running_) return; continue; }
+        if (e.type == SDL_USEREVENT && e.user.code == TerminalPanel::kWakeEvent) continue;   // only ends the wait; the output is taken in update()
+        if (e.type == SDL_MOUSEBUTTONDOWN && terminal_.focused() && (!popupWin_ || e.button.windowID != SDL_GetWindowID(popupWin_)) && !terminal_.contains((float)e.button.y)) terminal_.setFocused(false);
+        if (handleTerminalKey(e)) continue;
         if (handleMiddleColumnSelect(e)) continue;
         if (pluginPopup_.active && e.type == SDL_MOUSEBUTTONDOWN && e.button.button == 1 && handlePopupClick(static_cast<float>(e.button.x), static_cast<float>(e.button.y))) continue;
         if (pluginPopup_.active && (e.type == SDL_MOUSEBUTTONDOWN || (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE))) pluginPopup_.active = false;
@@ -4777,7 +4784,8 @@ void Application::handleEvents() {
         // menu bar
         int ww, wh; SDL_GetWindowSize(window_, &ww, &wh);
         // A side bar drag keeps the mouse wherever it goes, also over the tabs and the title bar
-        if (sidebarResizing_ && (e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEBUTTONUP) && handleSidebarEvent(e, (float)wh, titlebar_->height() + tabBarH_, statusbar_->height())) continue;
+        if (sidebarResizing_ && (e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEBUTTONUP) && handleSidebarEvent(e, (float)wh, titlebar_->height() + tabBarH_, bottomInset())) continue;
+        if (terminal_.dragging() && (e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEBUTTONUP) && handleTerminalMouse(e)) continue;
         if (titlebar_->handleEvent(e, window_)) continue;
         { int tbww,tbwh; SDL_GetWindowSize(window_,&tbww,&tbwh); if (handleTabBarEvent(e,(float)tbww,titlebar_->height())) continue; }
         if (commandPalette_.active) {
@@ -4990,7 +4998,7 @@ void Application::handleEvents() {
         }
         if (consoleOpen_ && e.type == SDL_MOUSEWHEEL) {
             SDL_GetWindowSize(window_, &ww, &wh);
-            float sbH = statusbar_->height();
+            float sbH = bottomInset();
             float consoleTop = (float)wh - sbH - consoleH_;
             if ((float)mouseY_ >= consoleTop && (float)mouseY_ <= (float)wh - sbH) {
                 float lineStep = fontAtlas().lineHeight();
@@ -5140,7 +5148,7 @@ void Application::handleEvents() {
             continue;
         }
         if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == 3 && !commandPalette_.active && !goto_.active) {
-            float tbH = titlebar_->height() + tabBarH_, sbH = statusbar_->height();
+            float tbH = titlebar_->height() + tabBarH_, sbH = bottomInset();
             float sbOff = sidebarVisible_ ? sidebarWidth_ : 0.f;
             float gutterW = sbOff + gutter_->width(), textX = gutterW + 8.f;
             float mx = (float)e.button.x, my = (float)e.button.y;
@@ -5176,8 +5184,9 @@ void Application::handleEvents() {
                 continue;
             }
         }
+        if (!commandPalette_.active && !goto_.active && handleTerminalMouse(e)) continue;
         if (sidebarFocus_ && e.type == SDL_MOUSEBUTTONDOWN) sidebarFocus_ = false;
-        if (handleSidebarEvent(e, (float)wh, titlebar_->height() + tabBarH_, statusbar_->height())) continue;
+        if (handleSidebarEvent(e, (float)wh, titlebar_->height() + tabBarH_, bottomInset())) continue;
         if (binaryView_) { const EditorArea area = editorArea(); if (handleImageEvent(e, area.left, area.top, area.paneRight, area.bottom)) continue; }
 #ifdef _WIN32
         // A native maximize (Win+Up, snapping to the top edge) would cover the taskbar on a borderless window; use the work area instead.
@@ -5216,7 +5225,7 @@ void Application::handleEvents() {
         else if (e.type == SDL_MOUSEMOTION) {
             mouseX_ = e.motion.x; mouseY_ = e.motion.y;
             float tbH = titlebar_->height() + tabBarH_;
-            float sbH = statusbar_->height();
+            float sbH = bottomInset();
             float findPanelH = findBarHeight();
             {   // rows: measure against the active pane, not the whole window
                 size_t gc = std::max<size_t>(1, editorGroups_.size());
@@ -5380,7 +5389,7 @@ void Application::handleEvents() {
             SDL_GetWindowSize(window_, &ww, &wh);
             float editorTop = titlebar_->height() + tabBarH_;
             float editorLeft = (sidebarVisible_ ? sidebarWidth_ : 0.f) + gutter_->width();
-            float editorBottom = (float)wh - statusbar_->height();
+            float editorBottom = (float)wh - bottomInset();
             if (autoScrollActive_) autoScrollActive_ = false;
             else if ((float)e.button.x >= editorLeft && (float)e.button.y >= editorTop && (float)e.button.y < editorBottom) {
                 autoScrollActive_ = true;
@@ -5398,7 +5407,7 @@ void Application::handleEvents() {
             float lineStep = fontAtlas().lineHeight();
             float textOriginY = tbH + fontAtlas().ascent() + 5.0f;
             float sidebarOffset = sidebarVisible_ ? sidebarWidth_ : 0.f;
-            float sbH = statusbar_->height();
+            float sbH = bottomInset();
             float findPanelH = findBarHeight();
             float fww = (float)ww, fwh = (float)wh;
             normalizeEditorGroups();
@@ -5595,7 +5604,7 @@ void Application::handleEvents() {
             if (minimapPendingJump_) {
                 int rw = 0, rh = 0; SDL_GetWindowSize(window_, &rw, &rh);
                 float tbH = titlebar_->height() + tabBarH_;
-                float sbH = statusbar_->height();
+                float sbH = bottomInset();
                 float viewH = (float)rh - tbH - sbH;
                 float lineStep = fontAtlas().lineHeight();
                 float contentH = (float)rowCount() * lineStep;
@@ -5760,6 +5769,7 @@ void Application::handleEvents() {
             else if (ctrl && sym == SDLK_z) { if (shift) doRedo(); else doUndo(); }
             else if (ctrl && sym == SDLK_y) doRedo();
             else if (ctrl && !shift && sym == SDLK_f) { findPanelIsInFiles_ = false; find_.active = true; find_.replaceActive = false; find_.query.clear(); find_.matches.clear(); findFocus_ = 0; findEditorFocus_ = false; }
+            else if (ctrl && shift && sym == SDLK_BACKQUOTE) toggleTerminal();
             else if (ctrl && sym == SDLK_BACKQUOTE) { consoleOpen_ = !consoleOpen_; }
             else if (ctrl && !shift && sym == SDLK_h) { findPanelIsInFiles_ = false; find_.active = true; find_.replaceActive = true; find_.query.clear(); find_.matches.clear(); findFocus_ = 0; findEditorFocus_ = false; }
             else if (ctrl && sym == SDLK_s) { if (shift) saveFileAs(); else saveFile(); }
@@ -6279,6 +6289,7 @@ void Application::update() {
     pollExternalChanges();
     trackSelectionHistory();
     pollConsoleLog();
+    if (terminal_.update()) activeAt_ = SDL_GetTicks();
     for (int i = 0; i < 24 && pollPluginBridge(); ++i) activeAt_ = SDL_GetTicks();   // a burst of plugin requests is drained within the frame
     pollCompletionDoc();
     pollPluginEvents();
@@ -6334,6 +6345,7 @@ void Application::render() {
     };
     updateTitle();
     int ww, wh; SDL_GetWindowSize(window_, &ww, &wh);
+    layoutTerminal(ww, wh);
     float fww = (float)ww, fwh = (float)wh;
     normalizeEditorGroups();
     float sidebarOffset = sidebarVisible_ ? sidebarWidth_ : 0.f;
@@ -6348,7 +6360,7 @@ void Application::render() {
     float mmW = drawMinimap ? std::min(minimap_->width(), std::max(0.f, groupW * 0.18f)) : 0.f;
     float scrollbarW = drawMinimap ? 0.f : 10.f;
     float tbH = titlebar_->height() + tabBarH_;
-    float sbH = statusbar_->height();
+    float sbH = bottomInset();
     float findPanelH = findBarHeight();
     // The active pane's top and bottom stand in for the window's while it is drawn; restored before the status bar.
     const float windowTbH = tbH, windowSbH = sbH, windowFindPanelH = findPanelH;
@@ -6672,7 +6684,7 @@ void Application::render() {
         }
     }
     const ThemeColor caretColor = ThemeEngine::instance().caretColor();
-    if (cursorVisible) for (auto& s : selections_) {
+    if (cursorVisible && !terminal_.focused()) for (auto& s : selections_) {
         const size_t caretPos = viCommanding() && s.hasSelection() ? std::min(viCursor_, textBuffer.size()) : s.cursor;
         const size_t cursorRow = rowOfPos(caretPos);
         float cx = drawTextX + xInRow(rowAt(cursorRow), caretPos);
@@ -6798,10 +6810,11 @@ void Application::render() {
         float mmScrollPad = scrollPastEnd_ ? lineStep * 5.f : 0.f;
         float mmViewH = fwh - tbH - sbH - findPanelH;
         float mmMaxScroll = (mmContentH + mmScrollPad > mmViewH) ? mmContentH + mmScrollPad - mmViewH : 0.f;
-        minimap_->draw(fontAtlas(), *syntax_, textBuffer, mmX, textOriginY, fwh - findPanelH, tbH, gutterW, lineStep, scrollY_, mmMaxScroll, mmOver);
+        minimap_->draw(fontAtlas(), *syntax_, textBuffer, mmX, textOriginY, fwh - findPanelH - terminal_.height(), tbH, gutterW, lineStep, scrollY_, mmMaxScroll, mmOver);
     }
     if (ImageView* image = imageFor(openFilePath_, binaryView_)) { flushSolid(); drawImage(*image, activePaneLeft, tbH, activePaneRight, fwh - sbH - findPanelH, fwh); }
     if (activeRect.b < fwh - windowSbH - 0.5f) addSolid(activePaneLeft, activeRect.b - 1.f, activePaneRight, activeRect.b, 0.35f, 0.37f, 0.43f, 1.f);
+    if (terminal_.visible()) { flushSolid(); drawTerminal(fwh); }
     drawPluginPopup(drawTextX, textOriginY, lineStep, fww, fwh);
     tbH = windowTbH; sbH = windowSbH; findPanelH = windowFindPanelH;
     UiTheme::ChromeScope chromeScope;  // chrome text is inverted on a light theme from here on
@@ -6845,6 +6858,7 @@ void Application::render() {
         }
         glDisable(GL_SCISSOR_TEST);
     }
+    sbH = statusbar_->height();
     { std::lock_guard<std::mutex> lock(gitBranchMutex_); branch = gitBranch_; }
     const ImageView* shownImage = imageFor(openFilePath_, binaryView_);
     const std::string position = shownImage ? imageSummary(*shownImage, activeRect.r - activeRect.l, activeRect.b - activeRect.t - (activeRect.b < fwh - windowSbH - 0.5f ? 0.f : findPanelH)) : (viOn_ ? std::string(viModeName()) + (viKeys_.empty() ? "" : "  " + viKeys_) + "    " : std::string()) + caretSummary(currentLine, currentCol);
@@ -7185,6 +7199,7 @@ void Application::render() {
 void Application::shutdown() {
     if (pluginStartFuture_.valid()) pluginStartFuture_.wait();
     bool idleSpare = warmIdle_;
+    terminal_.closeAll();
     removeWarmFiles();
     saveSession(true);
     saveRecentFiles();
@@ -7203,6 +7218,7 @@ void Application::shutdown() {
     delete syntax_; delete statusbar_; delete minimap_; delete gutter_; delete titlebar_;
     if (sidebarResizeCursor_) { SDL_FreeCursor(sidebarResizeCursor_); sidebarResizeCursor_ = nullptr; }
     if (textCursor_) { SDL_FreeCursor(textCursor_); textCursor_ = nullptr; }
+    if (panelResizeCursor_) { SDL_FreeCursor(panelResizeCursor_); panelResizeCursor_ = nullptr; }
     fontAtlas().destroy(); uiFontAtlas().destroy(); GLRenderer::destroy();
     SDL_StopTextInput(); SDL_GL_DeleteContext(glContext_); SDL_DestroyWindow(window_); SDL_Quit();
     if (!idleSpare) {
