@@ -42,14 +42,15 @@ void Application::openPrompt(const std::string& caption, const std::string& init
 }
 
 void Application::refreshSidebarNode(SidebarNode& node) {
-    std::vector<std::string> expandedChildren;
-    for (auto& child : node.children) if (child.folder && child.expanded) expandedChildren.push_back(child.path);
-    buildSidebarNode(node);
+    std::vector<SidebarNode> before = node.children;
+    if (!buildSidebarNode(node)) return;
     for (auto& child : node.children) {
-        if (child.folder && std::find(expandedChildren.begin(), expandedChildren.end(), child.path) != expandedChildren.end()) {
-            child.expanded = true;
-            refreshSidebarNode(child);
-        }
+        if (!child.folder) continue;
+        auto old = std::find_if(before.begin(), before.end(), [&](const SidebarNode& b) { return b.folder && b.path == child.path; });
+        if (old == before.end() || (!old->expanded && old->children.empty())) continue;
+        child.expanded = old->expanded;
+        child.children = std::move(old->children);   // the folders open further down
+        refreshSidebarNode(child);
     }
 }
 

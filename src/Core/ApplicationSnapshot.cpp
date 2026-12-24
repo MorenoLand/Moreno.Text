@@ -57,6 +57,7 @@ int Application::runSnapshots(const std::string& folder) {
     };
     auto shoot = [&](const char* name) { update(); render(); render(); save(name); };
     shoot("editor");
+    sidebarDividerHover_ = true; shoot("divider"); sidebarDividerHover_ = false;
     fullscreen_ = true;   // already set, so the mode doesn't touch the hidden window
     selections_[0] = SelRange(lineStartForLine(std::min<size_t>(7, totalLines() - 1)));
     toggleDistractionFree(); shoot("distraction_free");

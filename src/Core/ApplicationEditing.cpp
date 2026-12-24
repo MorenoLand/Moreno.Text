@@ -243,7 +243,8 @@ void Application::closeFolder() {
 }
 
 void Application::refreshFolder() {
-    if (!sidebarRoot_.empty()) loadFolder(sidebarRoot_);
+    refreshSidebarTree();
+    updateGitBranch();
 }
 
 void Application::openDocumentation() { openExternal("https://github.com/MorenoLand/Moreno.Text"); }

@@ -1904,12 +1904,16 @@ void Application::loadFolder(const std::string& path) {
 #endif
 }
 
-void Application::buildSidebarNode(SidebarNode& node) {
-    node.children.clear();
+// False when the folder can't be read; what was listed before then stays.
+bool Application::buildSidebarNode(SidebarNode& node) {
     std::vector<SidebarNode> folders, files;
     ExcludeRules rules = excludeRulesFor(node.path);
-    try {
-        for (auto& entry : fs::directory_iterator(node.path)) {
+    std::error_code ec;
+    fs::directory_iterator it(node.path, ec);
+    if (ec) return false;
+    for (; it != fs::directory_iterator(); it.increment(ec)) {
+        try {   // one entry that can't be read doesn't hide the others
+            const auto& entry = *it;
             SidebarNode child;
             child.path = entry.path().string();
             child.name = entry.path().filename().string();
@@ -1918,14 +1922,17 @@ void Application::buildSidebarNode(SidebarNode& node) {
             child.depth = node.depth + 1;
             child.extension = entry.path().extension().string();
             (child.folder ? folders : files).push_back(std::move(child));
-        }
-    } catch (...) { return; }
+        } catch (...) {}
+    }
+    if (ec) return false;
+    node.children.clear();
     auto byName = [](const SidebarNode& a, const SidebarNode& b) { return compareCaseInsensitive(a.name.c_str(), b.name.c_str()) < 0; };
     std::sort(folders.begin(), folders.end(), byName);
     std::sort(files.begin(), files.end(), byName);
     node.children.reserve(folders.size() + files.size());
     for (auto& child : folders) node.children.push_back(std::move(child));
     for (auto& child : files) node.children.push_back(std::move(child));
+    return true;
 }
 
 static void addSolidRect(std::vector<float>& v, float x0, float y0, float x1, float y1, float r, float g, float b, float a) {
@@ -2077,6 +2084,15 @@ void Application::drawSidebar(FontAtlas& font, float windowH, float titlebarH, f
         glBufferData(GL_ARRAY_BUFFER, v.size()*sizeof(float), v.data(), GL_DYNAMIC_DRAW);
         glBindTexture(GL_TEXTURE_2D, 0); glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(v.size()/8)); glBindVertexArray(0); GLRenderer::setDrawMode(0);
     }
+    if (sidebarDividerHover_ || sidebarResizing_) {   // the handle: the divider lights up when it can be dragged
+        const ThemeColor c = ui.accent();
+        std::vector<float> handle;
+        addSolidRect(handle, sidebarWidth_ - 3.f, titlebarH, sidebarWidth_, windowH - statusbarH, c.r, c.g, c.b, 1.f);
+        GLRenderer::scissor((int)sidebarWidth_ - 3, (int)statusbarH, 3, (int)(windowH - titlebarH - statusbarH));
+        GLRenderer::setDrawMode(2); glBindVertexArray(gl_vao()); glBindBuffer(GL_ARRAY_BUFFER, gl_vbo());
+        glBufferData(GL_ARRAY_BUFFER, handle.size()*sizeof(float), handle.data(), GL_DYNAMIC_DRAW);
+        glBindTexture(GL_TEXTURE_2D, 0); glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(handle.size()/8)); glBindVertexArray(0); GLRenderer::setDrawMode(0);
+    }
     float sidebarTextRight = sidebarWidth_ - 14.f;
     GLRenderer::scissor(0, (int)(statusbarH + hScrollH), (int)sidebarTextRight, (int)(windowH - titlebarH - statusbarH - hScrollH));
     for (const auto& td : textDraws) font.drawTextScaledClipped(td.text, td.x, td.y, td.scale, 0.f, sidebarTextRight, td.r, td.g, td.b, 1.f);
@@ -2095,10 +2111,11 @@ void Application::drawSidebar(FontAtlas& font, float windowH, float titlebarH, f
 }
 
 bool Application::handleSidebarEvent(const SDL_Event& e, float windowH, float titlebarH, float statusbarH) {
+    if (e.type == SDL_MOUSEMOTION || (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_LEAVE)) sidebarDividerHover_ = false;
     if (!sidebarVisible_) return false;
     if (e.type == SDL_MOUSEMOTION) {
-        bool overDivider = (sidebarResizing_ || ((float)e.motion.x >= sidebarWidth_ - 3.f && (float)e.motion.x <= sidebarWidth_ + 5.f)) && e.motion.y >= titlebarH && e.motion.y <= windowH - statusbarH;
-        SDL_SetCursor(overDivider && sidebarResizeCursor_ ? sidebarResizeCursor_ : SDL_GetDefaultCursor());
+        sidebarDividerHover_ = sidebarResizing_ || (!(e.motion.state & SDL_BUTTON_LMASK) && !sidebarContextOpen_ && (float)e.motion.x >= sidebarWidth_ - 3.f && (float)e.motion.x <= sidebarWidth_ + 5.f && e.motion.y >= titlebarH && e.motion.y <= windowH - statusbarH);
+        SDL_SetCursor(sidebarDividerHover_ && sidebarResizeCursor_ ? sidebarResizeCursor_ : SDL_GetDefaultCursor());
     }
     bool showHScroll = sidebarContentW_ > sidebarWidth_ - 8.f;
     float hScrollH = showHScroll ? 14.f : 0.f;
@@ -2158,7 +2175,7 @@ bool Application::handleSidebarEvent(const SDL_Event& e, float windowH, float ti
         clampSidebarScroll();
         return true;
     }
-    if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == 1 && showHScroll && e.button.x >= 0 && e.button.x <= sidebarWidth_ && e.button.y >= windowH - statusbarH - hScrollH && e.button.y <= windowH - statusbarH) {
+    if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == 1 && showHScroll && e.button.x >= 0 && e.button.x < sidebarWidth_ - 3 && e.button.y >= windowH - statusbarH - hScrollH && e.button.y <= windowH - statusbarH) {
         sidebarHScrollbarDragging_ = true;
         sidebarHScrollbarDragStartX_ = (float)e.button.x;
         sidebarHScrollbarDragStartScrollX_ = sidebarScrollX_;
@@ -4723,6 +4740,8 @@ void Application::handleEvents() {
         if (goto_.active && e.type == SDL_TEXTINPUT) { LineEdit::insert(goto_.query, goto_.cur, goto_.anc, e.text.text); updateGotoResults(); continue; }
         // menu bar
         int ww, wh; SDL_GetWindowSize(window_, &ww, &wh);
+        // A side bar drag keeps the mouse wherever it goes, also over the tabs and the title bar
+        if (sidebarResizing_ && (e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEBUTTONUP) && handleSidebarEvent(e, (float)wh, titlebar_->height() + tabBarH_, statusbar_->height())) continue;
         if (titlebar_->handleEvent(e, window_)) continue;
         { int tbww,tbwh; SDL_GetWindowSize(window_,&tbww,&tbwh); if (handleTabBarEvent(e,(float)tbww,titlebar_->height())) continue; }
         if (commandPalette_.active) {
@@ -5188,7 +5207,7 @@ void Application::handleEvents() {
             bool overlayActive = pluginQuickPanel_.active || pluginInputPanel_.active || commandPalette_.active || goto_.active || (acActive_ && !acItems_.empty());
             bool onBars = scrollbarDragging_ || horizontalScrollbarDragging_ || minimapDragging_ || scrollbarHovered_ ||
                 (!wordWrap_ && e.motion.y >= wh - (int)(sbH + findPanelH) - 12 && e.motion.y < wh - (int)(sbH + findPanelH) && maxLineWidth_ > editorRight - editorLeft);
-            SDL_SetCursor(!overlayActive && overText && !onBars && textCursor_ ? textCursor_ : SDL_GetDefaultCursor());
+            SDL_SetCursor(sidebarDividerHover_ && sidebarResizeCursor_ ? sidebarResizeCursor_ : !overlayActive && overText && !onBars && textCursor_ ? textCursor_ : SDL_GetDefaultCursor());
             float editorW = editorRight - editorLeft;
             computeMaxLineWidth();
             float maxScrollX = (!wordWrap_ && editorW > 0.f) ? std::max(0.f, maxLineWidth_ - editorW) : 0.f;
@@ -6241,7 +6260,8 @@ void Application::update() {
     float binaryLineStep = std::max(1.f, (float)fontSize_ * 1.5f);
     if (binaryView_ && binaryLoadedBytes_ < binaryFileSize_ && scrollY_ + binaryLineStep * 48.f >= totalLines() * binaryLineStep) loadMoreBinaryText();
     if (tabDropPreview_ && SDL_GetTicks() - tabDropPreviewTick_ > 1500) { tabDropPreview_ = false; tabDropPreviewLabel_.clear(); }
-    if (sidebarRefreshPending_.exchange(false) && !sidebarRoot_.empty()) {
+    if (SDL_GetTicks() - sidebarRefreshAt_ >= 500 && sidebarRefreshPending_.exchange(false) && !sidebarRoot_.empty()) {
+        sidebarRefreshAt_ = SDL_GetTicks();   // a build writing many files refreshes twice a second, not every frame
         refreshSidebarTree();   // keeps the folders that are open
         refreshGitStatus();
         indexStale_ = true;

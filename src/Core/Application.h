@@ -760,7 +760,7 @@ private:
     void cutSelectionOrLine();
     void pasteClipboard(bool andIndent);
     void loadFolder(const std::string& path);
-    void buildSidebarNode(SidebarNode& node);
+    bool buildSidebarNode(SidebarNode& node);
     void drawSidebar(class FontAtlas& font, float windowH, float titlebarH, float statusbarH);
     bool handleSidebarEvent(const SDL_Event& e, float windowH, float titlebarH, float statusbarH);
     void refreshPluginCommands();
@@ -861,7 +861,8 @@ private:
     size_t tabContextIndex_ = 0;
     float tabContextX_ = 0.f, tabContextY_ = 0.f;
     bool sidebarVisible_ = false;
-    bool sidebarResizing_ = false;
+    bool sidebarResizing_ = false, sidebarDividerHover_ = false;
+    uint32_t sidebarRefreshAt_ = 0;
     bool sidebarScrollbarDragging_ = false;
     bool sidebarHScrollbarDragging_ = false;
     float sidebarScrollbarDragStartY_ = 0.f;
