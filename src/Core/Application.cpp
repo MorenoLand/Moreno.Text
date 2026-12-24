@@ -758,7 +758,7 @@ bool Application::init(int argc, char** argv) {
         std::vector<std::string> dirs = {paths_.dataDir + "/Packages", paths_.dataDir + "/Installed Packages", paths_.cacheDir + "/Installed Packages", paths_.installedPackagesDir};
         for (auto& extra : SettingsManager::instance().get<std::vector<std::string>>("syntax_paths", std::vector<std::string>())) dirs.push_back(extra);
         dirs.push_back(paths_.exeDir + "/Syntaxes");   // the syntaxes that ship with the editor load last, so any of your own with the same extension win
-        std::thread([dirs] { SyntaxLibrary::shared().loadPaths(dirs); SyntaxLibrary::shared().setReady(); }).detach();
+        std::thread([dirs] { SyntaxLibrary::shared().loadPaths(dirs); SyntaxLibrary::shared().setReady(); startupTick("syntaxes ready"); }).detach();
     }
     startupTick("settings, keymaps loaded");
     bool detachedLaunch = argc > 2 && std::string(argv[1]) == "--detached-tab";

@@ -3,6 +3,8 @@
 #include "Core/Application.h"
 #include "Core/SymbolIndex.h"
 #include "Settings/SettingsManager.h"
+#include "Syntax/SublimeSyntax.h"
+#include "Syntax/SyntaxHighlighter.h"
 #include "UI/Gutter.h"
 #include "UI/Titlebar.h"
 #include "Renderer/FontAtlas.h"
@@ -167,6 +169,37 @@ int Application::runSelfTest(const std::string& resultPath) {
         closeFolder();
         settings.set("hot_exit", true);
         paths_.localDir = savedLocal;
+        fs::remove_all(dir, ec);
+    }
+
+    {   // colors: the first screen at once, the rest as it comes, and kept while typing and between tabs
+        const fs::path dir = fs::path(resultPath).parent_path() / "selftest_colors";
+        std::error_code ec;
+        fs::remove_all(dir, ec); fs::create_directories(dir, ec);
+        const auto until = [&](auto done) { const uint32_t start = SDL_GetTicks(); while (!done() && SDL_GetTicks() - start < 15000) SDL_Delay(2); return done(); };
+        check("the syntaxes are ready", until([] { return SyntaxLibrary::shared().ready(); }) && SyntaxLibrary::shared().size() > 150, std::to_string(SyntaxLibrary::shared().size()));
+        std::string java;
+        while (java.size() < 300000) java += "public class A { int run(int n) { return n + 1; } } // note\n";
+        std::ofstream(dir / "a.java", std::ios::binary) << java;
+        std::ofstream(dir / "b.yaml", std::ios::binary) << "base: &base\n  role: !Ref Mine\nlast: 1\n";
+        tabs_.clear(); editorGroups_.clear(); activeTab_ = activeGroup_ = 0;
+        const uint64_t opened = SDL_GetPerformanceCounter();
+        openFile((dir / "a.java").string()); update();
+        const double ms = 1000.0 * static_cast<double>(SDL_GetPerformanceCounter() - opened) / static_cast<double>(SDL_GetPerformanceFrequency());
+        const auto colored = [&](size_t pos, const char* scope) { return syntax_->scopeNameAt(pos).find(scope) != std::string::npos; };
+        const size_t lastNote = java.rfind("note");
+        const bool early = until([&] { return colored(1, "storage.modifier"); });
+        check("the first screen has its colors before the end of the file", early && !colored(lastNote, "comment"), std::to_string(ms) + " ms");
+        report << "     opened with colors in " << ms << " ms\n";
+        check("the rest follows", until([&] { return colored(lastNote, "comment"); }));
+        openFile((dir / "b.yaml").string()); update();
+        const size_t last = textBuffer.find("last");
+        check("a yaml anchor and tag leave the lines after them alone", until([&] { return colored(last, "meta.mapping.key"); }) && colored(textBuffer.find("!Ref"), "storage.type.tag-handle") && syntax_->scopeNameAt(last).find("meta.property") == std::string::npos, syntax_->scopeNameAt(last));
+        openFile((dir / "a.java").string()); update();
+        check("going back to a file shows all its colors at once", colored(1, "storage.modifier") && colored(lastNote, "comment"));
+        selections_.clear(); selections_.emplace_back(0); insertText("\n\n");
+        check("colors move with the text while typing", colored(3, "storage.modifier") && colored(lastNote + 2, "comment") && !colored(0, "storage.modifier"));
+        dirty_ = false; tabs_.clear(); editorGroups_.clear(); activeTab_ = activeGroup_ = 0; newBuffer();
         fs::remove_all(dir, ec);
     }
 
