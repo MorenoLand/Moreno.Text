@@ -22,7 +22,7 @@ bool Application::handleMiddleColumnSelect(const SDL_Event& e) {
     if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == 2) {
         if (autoScrollActive_) { autoScrollActive_ = false; return true; }
         float x = static_cast<float>(e.button.x), y = static_cast<float>(e.button.y);
-        if (x < textX - 8.f || y < tbH || y >= static_cast<float>(wh) - statusbar_->height()) return false;
+        if (x < textX - 8.f || y < tbH || y >= static_cast<float>(wh) - bottomInset()) return false;
         columnDragging_ = true;
         columnMoved_ = false;
         columnStartX_ = x; columnStartY_ = y;
@@ -67,7 +67,7 @@ size_t Application::textOffsetAt(float x, float y, int& zone) {
     float tbH = titlebar_->height() + tabBarH_;
     float left = sidebarVisible_ ? sidebarWidth_ : 0.f;
     float textX = left + gutter_->width() + 8.f;
-    if (y < tbH || y >= static_cast<float>(wh) - statusbar_->height() || x < left || x >= static_cast<float>(ww)) return 0;
+    if (y < tbH || y >= static_cast<float>(wh) - bottomInset() || x < left || x >= static_cast<float>(ww)) return 0;
     const TextRow row = rowAt(rowAtY(y));
     zone = x < textX - 8.f ? 2 : 1;
     return zone == 2 ? row.start : posInRow(row, x - textX + scrollX_);

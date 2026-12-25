@@ -183,20 +183,6 @@ void Application::openLinkAtCursor() {
     SDL_OpenURL(link.c_str());
 }
 
-void Application::openTerminalIn(const std::string& dir) {
-#ifdef _WIN32
-    ShellExecuteA(nullptr, "open", "cmd.exe", nullptr, dir.c_str(), SW_SHOWNORMAL);
-#else
-    (void)dir;
-    pluginStatusText_ = "Opening a terminal is only supported on Windows"; pluginStatusUntil_ = SDL_GetTicks() + 3000;
-#endif
-}
-
-void Application::openTerminalHere() {
-    const std::string dir = !openFilePath_.empty() ? fs::path(openFilePath_).parent_path().string() : sidebarRoot_;
-    if (!dir.empty()) openTerminalIn(dir);
-}
-
 void Application::openInBrowser() {
     if (openFilePath_.empty()) return;
     std::string url = "file:///";

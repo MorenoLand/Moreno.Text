@@ -5,6 +5,7 @@
 #include "Settings/SettingsManager.h"
 #include "Syntax/SublimeSyntax.h"
 #include "Syntax/SyntaxHighlighter.h"
+#include "Terminal/TerminalScreen.h"
 #include "UI/Gutter.h"
 #include "UI/Titlebar.h"
 #include "Renderer/FontAtlas.h"
@@ -279,6 +280,108 @@ int Application::runSelfTest(const std::string& resultPath) {
         sidebarWidth_ = savedWidth;
         SettingsManager::instance().set("sidebar_width", static_cast<int>(savedWidth)); SettingsManager::instance().save();
         closeFolder();
+        fs::remove_all(dir, ec);
+    }
+
+    {   // the menu bar is optional; the logo button always has the menus
+        const auto opens = [&](float x) { render(); click(x, 15.f); const bool open = titlebar_->isMenuOpen(); titlebar_->closeMenuPopup(); return open; };
+        check("the menu bar is off by default", !menuChecked("Toggle Menu Bar") && !opens(60.f));
+        check("the logo button opens the menus", opens(16.f));
+        toggleMenuBar();
+        check("the menu bar can be shown", menuChecked("Toggle Menu Bar") && opens(60.f));
+        toggleMenuBar();
+        check("and hidden again", !menuChecked("Toggle Menu Bar") && !opens(60.f));
+    }
+
+    {   // the built-in terminal, with a real shell
+        const fs::path dir = fs::path(resultPath).parent_path() / "selftest_terminal";
+        std::error_code ec;
+        fs::create_directories(dir, ec);
+        const auto shown = [&] { const TerminalScreen* s = terminal_.screen(); return s ? s->text({s->firstLine(), 0}, {s->endLine() - 1, s->cols()}) : std::string(); };
+        const auto line = [&] { const TerminalScreen* s = terminal_.screen(); const long long n = s ? s->topLine() + s->cursorY() : 0; return s ? s->text({n, 0}, {n, s->cols()}) : std::string(); };
+        const auto until = [&](auto done) { for (const uint32_t end = SDL_GetTicks() + 15000; SDL_GetTicks() < end; SDL_Delay(5)) { SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT); update(); render(); if (done()) return true; } return false; };
+        const auto has = [&](const std::string& text) { return until([&] { return shown().find(text) != std::string::npos; }); };
+        const auto key = [&](SDL_Keycode sym, Uint16 mod = 0) { SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT); SDL_Event e{}; e.type = SDL_KEYDOWN; e.key.keysym.sym = sym; e.key.keysym.mod = mod; SDL_PushEvent(&e); handleEvents(); };
+        const auto type = [&](const std::string& text) { for (const char c : text) { SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT); SDL_Event e{}; e.type = SDL_TEXTINPUT; e.text.text[0] = c; SDL_PushEvent(&e); handleEvents(); } };
+        const auto mouse = [&](uint32_t what, float x, float y, int button = SDL_BUTTON_LEFT) {
+            SDL_Event e{}; e.type = what;
+            if (what == SDL_MOUSEMOTION) { e.motion.x = static_cast<int>(x); e.motion.y = static_cast<int>(y); }
+            else { e.button.button = static_cast<Uint8>(button); e.button.clicks = 1; e.button.x = static_cast<int>(x); e.button.y = static_cast<int>(y); }
+            SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT); SDL_PushEvent(&e); handleEvents(); render();
+        };
+        int ww = 0, wh = 0; SDL_GetWindowSize(window_, &ww, &wh);
+        fresh("text\n");
+        render();
+        const float before = editorArea().bottom;
+        openTerminalIn(dir.string()); render();
+        check("the terminal opens below the text", terminal_.visible() && terminal_.focused() && std::abs(before - editorArea().bottom - terminal_.height()) < 1.f);
+        check("the shell starts in the folder", has("selftest_terminal"), shown());
+#ifdef _WIN32
+        const std::string sum = "set /a 6*7", color = "prompt $E[32mok$G$E[0m", wait = "ping -n 60 127.0.0.1", ready = "ok>";
+#else
+        const std::string sum = "echo $((6*7))", color = "PS1='\\033[32mok>\\033[0m'", wait = "sleep 60", ready = "ok>";
+#endif
+        type(sum); key(SDLK_RETURN);
+        check("a command runs", has("42"), shown());
+        check("typing does not reach the text", textBuffer == "text\n", textBuffer);
+        key(SDLK_UP);
+        check("the arrow keys bring back commands", until([&] { const std::string now = line(); return now.size() > sum.size() && now.compare(now.size() - sum.size(), sum.size(), sum) == 0; }), line());
+        key(SDLK_ESCAPE);
+#ifndef _WIN32
+        key(SDLK_u, KMOD_LCTRL);
+#endif
+        check("escape goes to the shell", until([&] { return line().find(sum) == std::string::npos; }) && terminal_.visible(), line());
+        type(color); key(SDLK_RETURN);
+        check("colors", until([&] { const TerminalScreen* s = terminal_.screen(); const auto& cells = s->line(s->topLine() + s->cursorY()).cells; return line() == ready && !cells.empty() && cells[0].fg == (TerminalScreen::kPalette | 2); }), shown());
+        type(wait); key(SDLK_RETURN);
+#ifdef _WIN32
+        has("127.0.0.1: ");   // the program is running once it prints this
+#else
+        { const uint32_t started = SDL_GetTicks(); until([&] { return SDL_GetTicks() - started > 500; }); }
+#endif
+        key(SDLK_c, KMOD_LCTRL);
+        check("ctrl+c stops a program", until([&] { return line() == ready; }), shown());
+        const float top = static_cast<float>(wh) - bottomInset(), oldH = terminal_.height();
+        const int oldRows = terminal_.screen()->rows();
+        mouse(SDL_MOUSEMOTION, 300.f, top + 1.f);
+        check("its edge shows the resize cursor", panelResizeCursor_ && SDL_GetCursor() == panelResizeCursor_);
+        mouse(SDL_MOUSEBUTTONDOWN, 300.f, top + 1.f); mouse(SDL_MOUSEMOTION, 300.f, top - 79.f); mouse(SDL_MOUSEBUTTONUP, 300.f, top - 79.f);
+        check("dragging the edge resizes it", std::abs(terminal_.height() - oldH - 80.f) < 1.f && terminal_.screen()->rows() > oldRows, std::to_string(terminal_.height()));
+        type(sum + "+1"); key(SDLK_RETURN);
+        check("the shell goes on after that", has("43"), shown());
+        const float cellW = static_cast<float>(fontAtlas().getGlyph(' ').advance), gridY = static_cast<float>(wh) - bottomInset() + 32.f + fontAtlas().lineHeight() * static_cast<float>(terminal_.screen()->cursorY());
+        until([&] { return line().compare(0, ready.size(), ready) == 0; });
+        mouse(SDL_MOUSEBUTTONDOWN, 9.f, gridY); mouse(SDL_MOUSEMOTION, 9.f + 2.f * cellW, gridY); mouse(SDL_MOUSEBUTTONUP, 9.f + 2.f * cellW, gridY);
+        check("text can be selected", terminal_.selectedText().size() == 2, terminal_.selectedText());
+        for (int i = 0; i < 40; ++i) terminal_.write("echo line\r");
+        until([&] { const TerminalScreen* s = terminal_.screen(); return s->topLine() - s->firstLine() > 30; });
+        check("lines that scroll off are kept", terminal_.screen()->topLine() - terminal_.screen()->firstLine() > 30);
+        key(SDLK_BACKQUOTE, KMOD_LCTRL | KMOD_LSHIFT);
+        check("the key hides it", !terminal_.visible() && terminal_.count() == 1 && std::abs(editorArea().bottom - before) < 1.f);
+        type("a");
+        check("then typing is for the text again", textBuffer == "atext\n", textBuffer);
+        key(SDLK_BACKQUOTE, KMOD_LCTRL | KMOD_LSHIFT); render();
+        check("and shows it with the same shell", terminal_.focused() && terminal_.count() == 1 && shown().find("43") != std::string::npos);
+        click(editorArea().textX + 40.f, editorArea().top + 60.f);
+        type("b");
+        check("a click in the text takes the focus", !terminal_.focused() && terminal_.visible() && textBuffer.find('b') != std::string::npos, textBuffer);
+        newTerminal(); render();
+        check("a second terminal", terminal_.count() == 2 && terminal_.focused());
+        until([&] { return !line().empty(); });
+        terminal_.write("exit\r");
+        check("a shell that ends closes its tab", until([&] { return terminal_.count() == 1; }) && terminal_.focused() && shown().find("43") != std::string::npos);
+        terminal_.write("exit\r");
+        check("the last one closes the panel", until([&] { return terminal_.count() == 0; }) && !terminal_.visible() && std::abs(editorArea().bottom - before) < 1.f);
+        SettingsManager::instance().set("terminal_shell", std::string("no-such-shell.exe"));
+        openTerminalIn(dir.string());
+#ifdef _WIN32
+        check("a shell that can't start is reported", !terminal_.visible() && pluginStatusText_.find("could not be started") != std::string::npos, pluginStatusText_);
+#else
+        check("a shell that can't start is reported", has("ended with code"), shown());
+#endif
+        terminal_.closeAll();
+        SettingsManager::instance().set("terminal_shell", std::string()); SettingsManager::instance().set("terminal_height", 240); SettingsManager::instance().save();
+        dirty_ = false;
         fs::remove_all(dir, ec);
     }
 

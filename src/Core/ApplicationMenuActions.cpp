@@ -82,10 +82,12 @@ bool Application::menuChecked(const std::string& label) const {
     if (label == "Toggle Bold Text") return fontBold_;
     if (label == "Toggle Side Bar") return sidebarVisible_;
     if (label == "Toggle Open Files") return openFilesShown_;
+    if (label == "Toggle Menu Bar") return SettingsManager::instance().get<bool>("menu_visible", false);
     if (label == "Toggle Hex View") return binaryView_ && hexPaths_.count(openFilePath_) > 0;
     if (label == "Vi Mode") return viOn_;
     if (label == "Toggle Minimap") return minimapVisible_;
     if (label == "Show Console") return consoleOpen_;
+    if (label == "Show Terminal") return terminal_.visible();
     if (label == "Save All on Build") return SettingsManager::instance().get<bool>("save_all_on_build", true);
     if (label == "Indent Using Spaces") return !useTabs_;
     if (label == "Indent Using Tabs") return useTabs_;
